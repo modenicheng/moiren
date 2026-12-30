@@ -179,12 +179,14 @@ struct StaState {
     rx: mpsc::Receiver<UiCommand>,
     shared: Arc<SharedHostState>,
     next_instance_id: Cell<u64>,
+    highest_req_id: Cell<Option<u64>>,
     cancelled_reqs: RefCell<HashSet<u64>>,
     deferred_cmds: RefCell<VecDeque<UiCommand>>,
     pending_user_resizes: RefCell<VecDeque<(NodeId, EditorSize)>>,
     pending_dpi_changes: RefCell<VecDeque<(NodeId, u32)>>,
     pending_closes: RefCell<VecDeque<NodeId>>,
     in_dispatch: Cell<bool>,
+    in_timer: Cell<bool>,
     should_quit: Cell<bool>,
     cmd_hwnd: Cell<HWND>,
     timer_active: Cell<bool>,
@@ -291,12 +293,14 @@ fn run_sta_thread(
         rx,
         shared,
         next_instance_id: Cell::new(1),
+        highest_req_id: Cell::new(None),
         cancelled_reqs: RefCell::new(HashSet::new()),
         deferred_cmds: RefCell::new(VecDeque::new()),
         pending_user_resizes: RefCell::new(VecDeque::new()),
         pending_dpi_changes: RefCell::new(VecDeque::new()),
         pending_closes: RefCell::new(VecDeque::new()),
         in_dispatch: Cell::new(false),
+        in_timer: Cell::new(false),
         should_quit: Cell::new(false),
         cmd_hwnd: Cell::new(HWND(std::ptr::null_mut())),
         timer_active: Cell::new(false),
@@ -467,7 +471,16 @@ impl StaState {
     fn handle_command(self: &Rc<Self>, cmd: UiCommand) {
         match cmd {
             UiCommand::CancelInstantiate(req_id) => {
-                self.cancelled_reqs.borrow_mut().insert(req_id);
+                // Only record cancellations for request IDs we have not yet
+                // seen in Instantiate, so a late cancel arriving after
+                // Instantiate already ran never leaks into cancelled_reqs.
+                if self
+                    .highest_req_id
+                    .get()
+                    .is_none_or(|highest| req_id > highest)
+                {
+                    self.cancelled_reqs.borrow_mut().insert(req_id);
+                }
             }
             UiCommand::Instantiate {
                 req_id,
@@ -479,7 +492,28 @@ impl StaState {
                 preset_program,
                 reply,
             } => {
-                if self.cancelled_reqs.borrow_mut().remove(&req_id) || self.should_quit.get() {
+                self.highest_req_id.set(Some(
+                    self.highest_req_id
+                        .get()
+                        .map_or(req_id, |prev| prev.max(req_id)),
+                ));
+                // A cancel that arrived after this command was queued may sit
+                // in the mailbox behind it. Settle it before opening the
+                // plugin; later commands are deferred in their original order.
+                let mut cancel_pending = false;
+                loop {
+                    match self.rx.try_recv() {
+                        Ok(UiCommand::CancelInstantiate(id)) if id == req_id => {
+                            cancel_pending = true;
+                        }
+                        Ok(other) => self.deferred_cmds.borrow_mut().push_back(other),
+                        Err(_) => break,
+                    }
+                }
+                if cancel_pending
+                    || self.cancelled_reqs.borrow_mut().remove(&req_id)
+                    || self.should_quit.get()
+                {
                     let _ = reply.send(Err(PluginError::Init("cancelled".into())));
                     return;
                 }
@@ -641,9 +675,22 @@ impl StaState {
 
 impl StaState {
     fn on_timer(self: &Rc<Self>) {
-        if self.should_quit.get() {
+        // A plugin's idle() may pump a nested modal loop and deliver WM_TIMER
+        // again. Re-entry must not touch entries: the outer call has removed
+        // the entry it is idling and only reinserts it after idle() returns.
+        // Commands that arrive meanwhile stay in deferred_cmds and are drained
+        // once dispatch returns and every entry is back in the map.
+        if self.should_quit.get() || self.in_timer.get() {
             return;
         }
+        struct ResetFlag<'a>(&'a Cell<bool>);
+        impl Drop for ResetFlag<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        self.in_timer.set(true);
+        let _reset_in_timer = ResetFlag(&self.in_timer);
         let now = Instant::now();
         let ids: Vec<PluginInstanceId> = self.entries.borrow().keys().copied().collect();
         for id in ids {
@@ -658,14 +705,18 @@ impl StaState {
             }
             if entry.dirty_deadline.is_some_and(|dl| now >= dl) {
                 entry.dirty_deadline = None;
-                if let Ok(Some(bytes)) = entry.controller.save_state() {
+                // Only the instance currently bound to a node may publish its
+                // state: a superseded instance kept alive for the outgoing
+                // engine plan must never overwrite the new document/owner's
+                // checkpoint for the same (reused) node ID.
+                let active = self.active_by_node.borrow().get(&entry.node) == Some(&id);
+                if active && let Ok(Some(bytes)) = entry.controller.save_state() {
                     self.shared
                         .push_dirty_checkpoint(entry.node, Arc::<[u8]>::from(bytes));
                 }
             }
             self.entries.borrow_mut().insert(id, entry);
         }
-        self.drain_after_dispatch();
     }
 
     fn shutdown_all(&self) {
@@ -746,4 +797,341 @@ unsafe extern "system" fn cmd_wndproc(
     // SAFETY: every other message is forwarded unchanged for the valid command
     // window delivered by USER32 to this wndproc.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moiren_core::graph::{LogicalGraph, NodeKind};
+    use moiren_plugins::{
+        PluginInstance, PluginParameterSpec,
+        spec::{PluginBusLayout, PluginDescriptor, PluginFormat},
+    };
+
+    fn test_sta() -> (mpsc::Sender<UiCommand>, Rc<StaState>) {
+        let (tx, rx) = mpsc::channel();
+        let sta = Rc::new(StaState {
+            rx,
+            shared: Arc::new(SharedHostState::default()),
+            next_instance_id: Cell::new(1),
+            highest_req_id: Cell::new(None),
+            cancelled_reqs: RefCell::new(HashSet::new()),
+            deferred_cmds: RefCell::new(VecDeque::new()),
+            pending_user_resizes: RefCell::new(VecDeque::new()),
+            pending_dpi_changes: RefCell::new(VecDeque::new()),
+            pending_closes: RefCell::new(VecDeque::new()),
+            in_dispatch: Cell::new(false),
+            in_timer: Cell::new(false),
+            should_quit: Cell::new(false),
+            cmd_hwnd: Cell::new(HWND(std::ptr::null_mut())),
+            timer_active: Cell::new(false),
+            entries: RefCell::new(HashMap::new()),
+            active_by_node: RefCell::new(HashMap::new()),
+            windows: RefCell::new(HashMap::new()),
+        });
+        (tx, sta)
+    }
+
+    fn dummy_descriptor() -> PluginDescriptor {
+        PluginDescriptor {
+            format: PluginFormat::Vst3,
+            path: std::path::PathBuf::from("nonexistent.vst3"),
+            id: "00000000000000000000000000000000".into(),
+            name: "Dummy".into(),
+            vendor: String::new(),
+            version: String::new(),
+            input_channels: 2,
+            output_channels: 2,
+            is_synth: false,
+            has_editor: false,
+            categories: Vec::new(),
+            buses: PluginBusLayout::default(),
+        }
+    }
+
+    #[test]
+    fn late_cancel_after_instantiate_does_not_leak_cancelled_reqs() {
+        let (_tx, sta) = test_sta();
+        let mut graph = LogicalGraph::new();
+        let node = graph.create_node(NodeKind::Plugin, 2).expect("node");
+
+        // Early cancel before any Instantiate is seen is recorded.
+        sta.handle_command(UiCommand::CancelInstantiate(10));
+        assert!(sta.cancelled_reqs.borrow().contains(&10));
+
+        // Instantiate(10) consumes the early cancel and advances highest_req_id to 10.
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        sta.handle_command(UiCommand::Instantiate {
+            req_id: 10,
+            node,
+            descriptor: Box::new(dummy_descriptor()),
+            sample_rate: 48_000.0,
+            max_block_frames: 256,
+            preset: None,
+            preset_program: None,
+            reply: reply_tx,
+        });
+        assert!(reply_rx.try_recv().expect("reply").is_err());
+        assert_eq!(sta.highest_req_id.get(), Some(10));
+        assert!(sta.cancelled_reqs.borrow().is_empty());
+
+        // Late cancels with req_id <= highest_req_id are ignored so they never leak.
+        sta.handle_command(UiCommand::CancelInstantiate(10));
+        sta.handle_command(UiCommand::CancelInstantiate(9));
+        assert!(sta.cancelled_reqs.borrow().is_empty());
+
+        // A future cancel with req_id > highest_req_id is still recorded.
+        sta.handle_command(UiCommand::CancelInstantiate(11));
+        assert!(sta.cancelled_reqs.borrow().contains(&11));
+    }
+
+    struct ReenteringController {
+        descriptor: PluginDescriptor,
+        sta: Weak<StaState>,
+        idle_calls: Rc<Cell<usize>>,
+        panic_in_idle: bool,
+        state: Option<Vec<u8>>,
+    }
+
+    impl PluginController for ReenteringController {
+        fn descriptor(&self) -> &PluginDescriptor {
+            &self.descriptor
+        }
+
+        fn parameters(&self) -> &[PluginParameterSpec] {
+            &[]
+        }
+
+        fn has_editor(&self) -> bool {
+            false
+        }
+
+        fn is_editor_open(&self) -> bool {
+            false
+        }
+
+        fn open_editor(
+            &mut self,
+            _parent: RawWindowHandle,
+            _scale: f32,
+            _callbacks: Arc<dyn EditorHostCallbacks>,
+        ) -> Result<EditorSize, PluginError> {
+            Err(PluginError::Init("no editor".into()))
+        }
+
+        fn close_editor(&mut self) {}
+
+        fn set_editor_scale(&mut self, _scale: f32) -> Result<Option<EditorSize>, PluginError> {
+            Ok(None)
+        }
+
+        fn resize_editor(&mut self, _size: EditorSize) -> Result<EditorSize, PluginError> {
+            Err(PluginError::Init("no editor".into()))
+        }
+
+        fn idle(&mut self) {
+            self.idle_calls.set(self.idle_calls.get() + 1);
+            if let Some(sta) = self.sta.upgrade() {
+                // Simulate a nested modal message loop re-entering on_timer.
+                sta.on_timer();
+            }
+            if self.panic_in_idle {
+                panic!("simulated panic in plugin idle");
+            }
+        }
+
+        fn load_state(&mut self, _data: &[u8]) -> Result<(), PluginError> {
+            Ok(())
+        }
+
+        fn save_state(&self) -> Result<Option<Vec<u8>>, PluginError> {
+            Ok(self.state.clone())
+        }
+
+        fn preset_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn select_preset(&mut self, _index: u32) -> Result<(), PluginError> {
+            Ok(())
+        }
+
+        fn parameter_value(&self, _id: u32) -> Result<Option<f64>, PluginError> {
+            Ok(None)
+        }
+
+        fn take_state_dirty(&mut self) -> bool {
+            false
+        }
+
+        fn reclaim_audio(&mut self, audio: Box<dyn PluginInstance>) {
+            drop(audio);
+        }
+    }
+
+    #[test]
+    fn on_timer_blocks_reentrant_calls_and_resets_flag_on_unwind() {
+        let (_tx, sta) = test_sta();
+        let mut graph = LogicalGraph::new();
+        let node = graph.create_node(NodeKind::Plugin, 2).expect("node");
+        let idle_calls = Rc::new(Cell::new(0));
+        let dirty = Arc::new(AtomicBool::new(false));
+        let id = PluginInstanceId(1);
+        sta.entries.borrow_mut().insert(
+            id,
+            HostedEntry {
+                node,
+                controller: Box::new(ReenteringController {
+                    descriptor: dummy_descriptor(),
+                    sta: Rc::downgrade(&sta),
+                    idle_calls: Rc::clone(&idle_calls),
+                    panic_in_idle: false,
+                    state: None,
+                }),
+                callbacks: Arc::new(HostCallbacks {
+                    wake: WinWake(0),
+                    resize: Mutex::new(None),
+                    dirty,
+                }),
+                dirty: Arc::new(AtomicBool::new(false)),
+                dirty_deadline: None,
+                last_error: None,
+            },
+        );
+        let node2 = graph.create_node(NodeKind::Plugin, 2).expect("second node");
+        let second_idle = Rc::new(Cell::new(0));
+        sta.entries.borrow_mut().insert(
+            PluginInstanceId(2),
+            HostedEntry {
+                node: node2,
+                controller: Box::new(ReenteringController {
+                    descriptor: dummy_descriptor(),
+                    sta: Rc::downgrade(&sta),
+                    idle_calls: Rc::clone(&second_idle),
+                    panic_in_idle: false,
+                    state: None,
+                }),
+                callbacks: Arc::new(HostCallbacks {
+                    wake: WinWake(0),
+                    resize: Mutex::new(None),
+                    dirty: Arc::new(AtomicBool::new(false)),
+                }),
+                dirty: Arc::new(AtomicBool::new(false)),
+                dirty_deadline: None,
+                last_error: None,
+            },
+        );
+
+        sta.on_timer();
+        assert_eq!(idle_calls.get(), 1);
+        assert_eq!(
+            second_idle.get(),
+            1,
+            "a re-entrant on_timer must not idle any entry twice"
+        );
+        assert!(!sta.in_timer.get());
+
+        // Even if plugin idle() panics, the RAII guard resets in_timer.
+        let panic_calls = Rc::new(Cell::new(0));
+        sta.entries.borrow_mut().insert(
+            id,
+            HostedEntry {
+                node,
+                controller: Box::new(ReenteringController {
+                    descriptor: dummy_descriptor(),
+                    sta: Rc::downgrade(&sta),
+                    idle_calls: Rc::clone(&panic_calls),
+                    panic_in_idle: true,
+                    state: None,
+                }),
+                callbacks: Arc::new(HostCallbacks {
+                    wake: WinWake(0),
+                    resize: Mutex::new(None),
+                    dirty: Arc::new(AtomicBool::new(false)),
+                }),
+                dirty: Arc::new(AtomicBool::new(false)),
+                dirty_deadline: None,
+                last_error: None,
+            },
+        );
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sta.on_timer();
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(panic_calls.get(), 1);
+        assert!(!sta.in_timer.get());
+    }
+
+    #[test]
+    fn queued_cancel_preempts_instantiate() {
+        let (tx, sta) = test_sta();
+        let mut graph = LogicalGraph::new();
+        let node = graph.create_node(NodeKind::Plugin, 2).expect("node");
+        tx.send(UiCommand::CancelInstantiate(21))
+            .expect("queue the cancel behind the instantiate");
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        sta.handle_command(UiCommand::Instantiate {
+            req_id: 21,
+            node,
+            descriptor: Box::new(dummy_descriptor()),
+            sample_rate: 48_000.0,
+            max_block_frames: 256,
+            preset: None,
+            preset_program: None,
+            reply: reply_tx,
+        });
+        let reply = reply_rx.try_recv().expect("the instantiate must answer");
+        assert!(
+            matches!(&reply, Err(PluginError::Init(message)) if message == "cancelled"),
+            "the queued cancel must skip opening the plugin"
+        );
+        assert!(sta.entries.borrow().is_empty());
+        assert!(sta.cancelled_reqs.borrow().is_empty());
+        assert_eq!(sta.highest_req_id.get(), Some(21));
+    }
+
+    #[test]
+    fn on_timer_checkpoints_only_the_active_instance_for_a_node() {
+        let (_tx, sta) = test_sta();
+        let mut graph = LogicalGraph::new();
+        let node = graph.create_node(NodeKind::Plugin, 2).expect("node");
+        let idle_calls = Rc::new(Cell::new(0));
+        for (id, bytes) in [(1u64, b"stale".to_vec()), (2u64, b"active".to_vec())] {
+            sta.entries.borrow_mut().insert(
+                PluginInstanceId(id),
+                HostedEntry {
+                    node,
+                    controller: Box::new(ReenteringController {
+                        descriptor: dummy_descriptor(),
+                        sta: Weak::new(),
+                        idle_calls: Rc::clone(&idle_calls),
+                        panic_in_idle: false,
+                        state: Some(bytes),
+                    }),
+                    callbacks: Arc::new(HostCallbacks {
+                        wake: WinWake(0),
+                        resize: Mutex::new(None),
+                        dirty: Arc::new(AtomicBool::new(false)),
+                    }),
+                    dirty: Arc::new(AtomicBool::new(false)),
+                    dirty_deadline: Some(Instant::now() - Duration::from_millis(1)),
+                    last_error: None,
+                },
+            );
+        }
+        sta.active_by_node
+            .borrow_mut()
+            .insert(node, PluginInstanceId(2));
+        sta.on_timer();
+        let checkpoints = sta
+            .shared
+            .dirty_checkpoints
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        assert_eq!(checkpoints.len(), 1, "only the active instance may publish");
+        assert_eq!(
+            checkpoints.get(&node).map(|bytes| bytes.as_ref()),
+            Some(&b"active"[..])
+        );
+    }
 }

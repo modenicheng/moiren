@@ -406,11 +406,11 @@ struct RtPlumbing {
     out_changes: *mut ParamChangesObject,
 }
 
-/// Rollback guard for the instantiation stages: releases every acquired
-/// plugin pointer, connection point, and host box in the original unwind
-/// order. Success consumes it through [`Self::disarm`].
+/// Rollback guard for the instantiation stages: follows the exact
+/// `Vst3Core::drop` shutdown order guarded by explicit lifecycle stage flags.
+/// Success consumes it through [`Self::disarm`].
 struct UnwindGuard<'a> {
-    _module: &'a SharedModule,
+    _module: PhantomData<&'a SharedModule>,
     audio: *mut IAudioProcessor,
     component: *mut IComponent,
     controller: *mut IEditController,
@@ -418,19 +418,25 @@ struct UnwindGuard<'a> {
     controller_connection: *mut IConnectionPoint,
     host: *mut HostAppObject,
     handler: *mut ComponentHandlerObject,
+    component_initialized: bool,
+    controller_is_separate: bool,
+    controller_initialized: bool,
+    handler_attached: bool,
+    activated: bool,
+    processing: bool,
     armed: bool,
 }
 
 impl<'a> UnwindGuard<'a> {
     fn new(
-        module: &'a SharedModule,
+        _module: &'a SharedModule,
         audio: *mut IAudioProcessor,
         component: *mut IComponent,
         host: *mut HostAppObject,
         handler: *mut ComponentHandlerObject,
     ) -> Self {
         Self {
-            _module: module,
+            _module: PhantomData,
             audio,
             component,
             controller: std::ptr::null_mut(),
@@ -438,6 +444,12 @@ impl<'a> UnwindGuard<'a> {
             controller_connection: std::ptr::null_mut(),
             host,
             handler,
+            component_initialized: false,
+            controller_is_separate: false,
+            controller_initialized: false,
+            handler_attached: false,
+            activated: false,
+            processing: false,
             armed: true,
         }
     }
@@ -453,17 +465,45 @@ impl Drop for UnwindGuard<'_> {
             return;
         }
         self.armed = false;
-        // SAFETY: every non-null pointer was acquired during the guarded
-        // setup and is live; the RT plumbing (changes boxes) is allocated
-        // only after these checks.
+        // SAFETY: follows the exact `Vst3Core::drop` shutdown order guarded by
+        // the stage flags set immediately after each lifecycle call succeeded.
+        // Every non-null pointer was acquired during the guarded setup and is
+        // live; the RT plumbing (changes boxes) is freed separately if built.
         unsafe {
+            if self.processing {
+                IAudioProcessor::set_processing(self.audio, 0);
+            }
+            if self.activated {
+                IComponent::set_active(self.component, 0);
+            }
+            if self.handler_attached && !self.controller.is_null() {
+                IEditController::set_component_handler(self.controller, std::ptr::null_mut());
+            }
+            if self.controller_is_separate {
+                if !self.component_connection.is_null() && !self.controller_connection.is_null() {
+                    IConnectionPoint::disconnect(
+                        self.controller_connection,
+                        self.component_connection,
+                    );
+                    IConnectionPoint::disconnect(
+                        self.component_connection,
+                        self.controller_connection,
+                    );
+                }
+                if !self.component_connection.is_null() {
+                    IConnectionPoint::release(self.component_connection);
+                }
+                if !self.controller_connection.is_null() {
+                    IConnectionPoint::release(self.controller_connection);
+                }
+                if self.controller_initialized && !self.controller.is_null() {
+                    IEditController::terminate(self.controller);
+                }
+            }
+            if self.component_initialized {
+                IComponent::terminate(self.component);
+            }
             release_plugin_objects(self.controller, self.audio, self.component);
-            if !self.component_connection.is_null() {
-                IConnectionPoint::release(self.component_connection);
-            }
-            if !self.controller_connection.is_null() {
-                IConnectionPoint::release(self.controller_connection);
-            }
             free_host_objects(
                 self.host,
                 self.handler,
@@ -533,9 +573,10 @@ fn create_component(
 }
 
 fn initialize_component(
-    component: *mut IComponent,
     host: *mut HostAppObject,
+    guard: &mut UnwindGuard<'_>,
 ) -> Result<(i32, i32), PluginError> {
+    let component = guard.component;
     // SAFETY: live component; the host context object is our application.
     // The SDK lifecycle initializes the component before the controller is
     // discovered.
@@ -545,6 +586,7 @@ fn initialize_component(
             "IComponent::initialize returned 0x{result:08X}"
         )));
     }
+    guard.component_initialized = true;
 
     // The component owns the bus layout. Check it before creating or
     // connecting an edit controller for a class we cannot route.
@@ -555,8 +597,7 @@ fn initialize_component(
         )
     };
     if input_channels <= 0 || input_channels != output_channels {
-        // SAFETY: initialize succeeded and no controller or connection exists yet.
-        unsafe { IComponent::terminate(component) };
+        // `UnwindGuard::drop` terminates the initialized component exactly once.
         return Err(PluginError::NoAudioPorts {
             input: input_channels.max(0) as u32,
             output: output_channels.max(0) as u32,
@@ -632,6 +673,7 @@ fn pair_controller(
         };
     }
     guard.controller = controller;
+    guard.controller_is_separate = controller_is_separate;
     if controller_is_separate {
         // SAFETY: live separate controller; same host context.
         if unsafe { IEditController::initialize(controller, host as *mut c_void) } != K_RESULT_OK {
@@ -639,17 +681,16 @@ fn pair_controller(
                 "IEditController::initialize failed".into(),
             ));
         }
+        guard.controller_initialized = true;
     }
 
     // Pair a separate controller with its component: JUCE's controller
     // binds its processor through IConnectionPoint and reports zero
     // parameters until both sides are connected. Each QI'd pointer keeps
     // one reference, released in Drop after the disconnect.
-    let mut component_connection: *mut IConnectionPoint = std::ptr::null_mut();
-    let mut controller_connection: *mut IConnectionPoint = std::ptr::null_mut();
     if controller_is_separate {
         // SAFETY: live initialized objects; the IIDs match the requests.
-        component_connection = unsafe {
+        guard.component_connection = unsafe {
             IComponent::query_interface_as::<IConnectionPoint>(component, &I_CONNECTION_POINT_IID)
         };
         let mut controller_conn_obj: *mut c_void = std::ptr::null_mut();
@@ -662,46 +703,46 @@ fn pair_controller(
         } == K_RESULT_OK
             && !controller_conn_obj.is_null()
         {
-            controller_connection = controller_conn_obj as *mut IConnectionPoint;
+            guard.controller_connection = controller_conn_obj as *mut IConnectionPoint;
         }
-        if component_connection.is_null() || controller_connection.is_null() {
+        if guard.component_connection.is_null() || guard.controller_connection.is_null() {
             // One side has no connection point: there is nothing to pair.
             // SAFETY: drop whichever reference was acquired.
             unsafe {
-                if !component_connection.is_null() {
-                    IConnectionPoint::release(component_connection);
+                if !guard.component_connection.is_null() {
+                    IConnectionPoint::release(guard.component_connection);
+                    guard.component_connection = std::ptr::null_mut();
                 }
-                if !controller_connection.is_null() {
-                    IConnectionPoint::release(controller_connection);
+                if !guard.controller_connection.is_null() {
+                    IConnectionPoint::release(guard.controller_connection);
+                    guard.controller_connection = std::ptr::null_mut();
                 }
             }
-            component_connection = std::ptr::null_mut();
-            controller_connection = std::ptr::null_mut();
         } else {
             // SAFETY: both pointers are live connection points.
             unsafe {
-                IConnectionPoint::connect(component_connection, controller_connection);
-                IConnectionPoint::connect(controller_connection, component_connection);
+                IConnectionPoint::connect(guard.component_connection, guard.controller_connection);
+                IConnectionPoint::connect(guard.controller_connection, guard.component_connection);
             }
         }
     }
-    guard.component_connection = component_connection;
-    guard.controller_connection = controller_connection;
 
     if !controller.is_null() {
         // SAFETY: live controller; the handler object is host-owned.
         unsafe { IEditController::set_component_handler(controller, handler as *mut c_void) };
+        guard.handler_attached = true;
     }
     Ok(controller_is_separate)
 }
 
 fn activate_processing(
-    audio: *mut IAudioProcessor,
-    component: *mut IComponent,
     bus_layout: &PluginBusLayout,
     sample_rate: f64,
     max_block_frames: u32,
+    guard: &mut UnwindGuard<'_>,
 ) -> Result<(), PluginError> {
+    let audio = guard.audio;
+    let component = guard.component;
     // SAFETY: live processor; 32-bit floats are this host's only precision.
     if unsafe { IAudioProcessor::can_process_sample_size(audio, SYMBOLIC_SAMPLE_SIZE_32) }
         != K_RESULT_OK
@@ -771,9 +812,11 @@ fn activate_processing(
         if declined_lifecycle(IComponent::set_active(component, 1)) {
             return Err(PluginError::Init("setActive(true) failed".into()));
         }
+        guard.activated = true;
         if declined_lifecycle(IAudioProcessor::set_processing(audio, 1)) {
             return Err(PluginError::Init("setProcessing(true) failed".into()));
         }
+        guard.processing = true;
     }
     Ok(())
 }
@@ -962,7 +1005,7 @@ fn instantiate_split_typed(
         ui_to_rt: ui_param_rx,
     } = create_component(source, factory)?;
     let mut guard = UnwindGuard::new(&module, audio, component, host, handler);
-    let (input_channels, output_channels) = initialize_component(component, host)?;
+    let (input_channels, output_channels) = initialize_component(host, &mut guard)?;
 
     // 3. Bus discovery.
     let bus_layout = discover_bus_layout(source, component, audio);
@@ -971,7 +1014,7 @@ fn instantiate_split_typed(
     let controller_is_separate = pair_controller(factory, host, handler, &mut guard)?;
 
     // 5. Activation.
-    activate_processing(audio, component, &bus_layout, sample_rate, max_block_frames)?;
+    activate_processing(&bus_layout, sample_rate, max_block_frames, &mut guard)?;
 
     // 6. Parameter scan.
     let (parameters, latency) = collect_parameters_and_latency(guard.controller, audio);
@@ -1213,5 +1256,424 @@ impl PluginInstance for Vst3Audio {
 impl Drop for Vst3Controller {
     fn drop(&mut self) {
         self.close_editor();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static TEARDOWN_LOG: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn record(event: &'static str) {
+        TEARDOWN_LOG.with(|log| log.borrow_mut().push(event));
+    }
+
+    fn take_log() -> Vec<&'static str> {
+        TEARDOWN_LOG.with(|log| std::mem::take(&mut *log.borrow_mut()))
+    }
+
+    unsafe extern "system" fn noop_qi(_: *mut c_void, _: *const u8, _: *mut *mut c_void) -> i32 {
+        K_NO_INTERFACE
+    }
+    unsafe extern "system" fn noop_add_ref(_: *mut c_void) -> u32 {
+        1
+    }
+    unsafe extern "system" fn comp_release(_: *mut c_void) -> u32 {
+        record("comp.release");
+        0
+    }
+    unsafe extern "system" fn comp_terminate(_: *mut IComponent) -> i32 {
+        record("comp.terminate");
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn comp_set_active(_: *mut IComponent, state: TBool) -> i32 {
+        record(if state == 0 {
+            "comp.set_active(0)"
+        } else {
+            "comp.set_active(non-zero)"
+        });
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn comp_stub_init(_: *mut IComponent, _: *mut c_void) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn comp_stub_cid(_: *mut IComponent, _: *mut u8) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn comp_stub_io(_: *mut IComponent, _: i32) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn comp_stub_bus_count(_: *mut IComponent, _: i32, _: i32) -> i32 {
+        0
+    }
+    unsafe extern "system" fn comp_stub_bus_info(
+        _: *mut IComponent,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: *mut BusInfo,
+    ) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn comp_stub_routing(
+        _: *mut IComponent,
+        _: *mut c_void,
+        _: *mut c_void,
+    ) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn comp_stub_activate_bus(
+        _: *mut IComponent,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: TBool,
+    ) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn comp_stub_stream(_: *mut IComponent, _: *mut IBStream) -> i32 {
+        K_RESULT_OK
+    }
+
+    unsafe extern "system" fn audio_release(_: *mut c_void) -> u32 {
+        record("audio.release");
+        0
+    }
+    unsafe extern "system" fn audio_set_processing(_: *mut IAudioProcessor, state: TBool) -> i32 {
+        record(if state == 0 {
+            "audio.set_processing(0)"
+        } else {
+            "audio.set_processing(non-zero)"
+        });
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn audio_stub_arr(
+        _: *mut IAudioProcessor,
+        _: *mut u64,
+        _: i32,
+        _: *mut u64,
+        _: i32,
+    ) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn audio_stub_get_arr(
+        _: *mut IAudioProcessor,
+        _: i32,
+        _: i32,
+        _: *mut u64,
+    ) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn audio_stub_can(_: *mut IAudioProcessor, _: i32) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn audio_stub_u32(_: *mut IAudioProcessor) -> u32 {
+        0
+    }
+    unsafe extern "system" fn audio_stub_setup(
+        _: *mut IAudioProcessor,
+        _: *mut ProcessSetup,
+    ) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn audio_stub_process(
+        _: *mut IAudioProcessor,
+        _: *mut ProcessData,
+    ) -> i32 {
+        K_RESULT_OK
+    }
+
+    unsafe extern "system" fn ctrl_release(_: *mut c_void) -> u32 {
+        record("ctrl.release");
+        0
+    }
+    unsafe extern "system" fn ctrl_terminate(_: *mut IEditController) -> i32 {
+        record("ctrl.terminate");
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn ctrl_set_handler(
+        _: *mut IEditController,
+        handler: *mut c_void,
+    ) -> i32 {
+        record(if handler.is_null() {
+            "ctrl.set_component_handler(null)"
+        } else {
+            "ctrl.set_component_handler(non-null)"
+        });
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn ctrl_stub_init(_: *mut IEditController, _: *mut c_void) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn ctrl_stub_stream(_: *mut IEditController, _: *mut IBStream) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn ctrl_stub_count(_: *mut IEditController) -> i32 {
+        0
+    }
+    unsafe extern "system" fn ctrl_stub_info(
+        _: *mut IEditController,
+        _: i32,
+        _: *mut ParameterInfo,
+    ) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn ctrl_stub_str(
+        _: *mut IEditController,
+        _: ParamID,
+        _: ParamValue,
+        _: *mut String128,
+    ) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn ctrl_stub_val(
+        _: *mut IEditController,
+        _: ParamID,
+        _: *const TChar,
+        _: *mut ParamValue,
+    ) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn ctrl_stub_conv(
+        _: *mut IEditController,
+        _: ParamID,
+        v: ParamValue,
+    ) -> ParamValue {
+        v
+    }
+    unsafe extern "system" fn ctrl_stub_get(_: *mut IEditController, _: ParamID) -> ParamValue {
+        0.0
+    }
+    unsafe extern "system" fn ctrl_stub_set(
+        _: *mut IEditController,
+        _: ParamID,
+        _: ParamValue,
+    ) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn ctrl_stub_view(
+        _: *mut IEditController,
+        _: *const std::os::raw::c_char,
+    ) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+
+    unsafe extern "system" fn comp_conn_release(_: *mut c_void) -> u32 {
+        record("comp_conn.release");
+        0
+    }
+    unsafe extern "system" fn comp_conn_disconnect(
+        _: *mut IConnectionPoint,
+        _: *mut IConnectionPoint,
+    ) -> i32 {
+        record("comp_conn.disconnect");
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn ctrl_conn_release(_: *mut c_void) -> u32 {
+        record("ctrl_conn.release");
+        0
+    }
+    unsafe extern "system" fn ctrl_conn_disconnect(
+        _: *mut IConnectionPoint,
+        _: *mut IConnectionPoint,
+    ) -> i32 {
+        record("ctrl_conn.disconnect");
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn conn_stub_connect(
+        _: *mut IConnectionPoint,
+        _: *mut IConnectionPoint,
+    ) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn conn_stub_notify(_: *mut IConnectionPoint, _: *mut c_void) -> i32 {
+        K_RESULT_OK
+    }
+
+    static COMP_VTABLE: IComponentVtable = IComponentVtable {
+        query_interface: noop_qi,
+        add_ref: noop_add_ref,
+        release: comp_release,
+        initialize: comp_stub_init,
+        terminate: comp_terminate,
+        get_controller_class_id: comp_stub_cid,
+        set_io_mode: comp_stub_io,
+        get_bus_count: comp_stub_bus_count,
+        get_bus_info: comp_stub_bus_info,
+        get_routing_info: comp_stub_routing,
+        activate_bus: comp_stub_activate_bus,
+        set_active: comp_set_active,
+        set_state: comp_stub_stream,
+        get_state: comp_stub_stream,
+    };
+    static AUDIO_VTABLE: IAudioProcessorVtable = IAudioProcessorVtable {
+        query_interface: noop_qi,
+        add_ref: noop_add_ref,
+        release: audio_release,
+        set_bus_arrangements: audio_stub_arr,
+        get_bus_arrangement: audio_stub_get_arr,
+        can_process_sample_size: audio_stub_can,
+        get_latency_samples: audio_stub_u32,
+        setup_processing: audio_stub_setup,
+        set_processing: audio_set_processing,
+        process: audio_stub_process,
+        get_tail_samples: audio_stub_u32,
+    };
+    static CTRL_VTABLE: IEditControllerVtable = IEditControllerVtable {
+        query_interface: noop_qi,
+        add_ref: noop_add_ref,
+        release: ctrl_release,
+        initialize: ctrl_stub_init,
+        terminate: ctrl_terminate,
+        set_component_state: ctrl_stub_stream,
+        set_state: ctrl_stub_stream,
+        get_state: ctrl_stub_stream,
+        get_parameter_count: ctrl_stub_count,
+        get_parameter_info: ctrl_stub_info,
+        get_param_string_by_value: ctrl_stub_str,
+        get_param_value_by_string: ctrl_stub_val,
+        normalized_param_to_plain: ctrl_stub_conv,
+        plain_param_to_normalized: ctrl_stub_conv,
+        get_param_normalized: ctrl_stub_get,
+        set_param_normalized: ctrl_stub_set,
+        set_component_handler: ctrl_set_handler,
+        create_view: ctrl_stub_view,
+    };
+    static COMP_CONN_VTABLE: IConnectionPointVtable = IConnectionPointVtable {
+        query_interface: noop_qi,
+        add_ref: noop_add_ref,
+        release: comp_conn_release,
+        connect: conn_stub_connect,
+        disconnect: comp_conn_disconnect,
+        notify: conn_stub_notify,
+    };
+    static CTRL_CONN_VTABLE: IConnectionPointVtable = IConnectionPointVtable {
+        query_interface: noop_qi,
+        add_ref: noop_add_ref,
+        release: ctrl_conn_release,
+        connect: conn_stub_connect,
+        disconnect: ctrl_conn_disconnect,
+        notify: conn_stub_notify,
+    };
+
+    #[test]
+    fn unwind_guard_follows_full_vst3_core_teardown_order() {
+        take_log();
+        let mut comp = IComponent {
+            vtable: &COMP_VTABLE,
+        };
+        let mut audio = IAudioProcessor {
+            vtable: &AUDIO_VTABLE,
+        };
+        let mut ctrl = IEditController {
+            vtable: &CTRL_VTABLE,
+        };
+        let mut comp_conn = IConnectionPoint {
+            vtable: &COMP_CONN_VTABLE,
+        };
+        let mut ctrl_conn = IConnectionPoint {
+            vtable: &CTRL_CONN_VTABLE,
+        };
+        let guard = UnwindGuard {
+            _module: PhantomData,
+            audio: &mut audio,
+            component: &mut comp,
+            controller: &mut ctrl,
+            component_connection: &mut comp_conn,
+            controller_connection: &mut ctrl_conn,
+            host: std::ptr::null_mut(),
+            handler: std::ptr::null_mut(),
+            component_initialized: true,
+            controller_is_separate: true,
+            controller_initialized: true,
+            handler_attached: true,
+            activated: true,
+            processing: true,
+            armed: true,
+        };
+        drop(guard);
+        assert_eq!(
+            take_log(),
+            vec![
+                "audio.set_processing(0)",
+                "comp.set_active(0)",
+                "ctrl.set_component_handler(null)",
+                "ctrl_conn.disconnect",
+                "comp_conn.disconnect",
+                "comp_conn.release",
+                "ctrl_conn.release",
+                "ctrl.terminate",
+                "comp.terminate",
+                "ctrl.release",
+                "audio.release",
+                "comp.release",
+            ]
+        );
+    }
+
+    #[test]
+    fn unwind_guard_skips_unreached_stages_and_respects_disarm() {
+        take_log();
+        let mut comp = IComponent {
+            vtable: &COMP_VTABLE,
+        };
+        let mut audio = IAudioProcessor {
+            vtable: &AUDIO_VTABLE,
+        };
+        let mut ctrl = IEditController {
+            vtable: &CTRL_VTABLE,
+        };
+        // Only component initialization succeeded; separate controller failed to init.
+        let guard = UnwindGuard {
+            _module: PhantomData,
+            audio: &mut audio,
+            component: &mut comp,
+            controller: &mut ctrl,
+            component_connection: std::ptr::null_mut(),
+            controller_connection: std::ptr::null_mut(),
+            host: std::ptr::null_mut(),
+            handler: std::ptr::null_mut(),
+            component_initialized: true,
+            controller_is_separate: true,
+            controller_initialized: false,
+            handler_attached: false,
+            activated: false,
+            processing: false,
+            armed: true,
+        };
+        drop(guard);
+        assert_eq!(
+            take_log(),
+            vec![
+                "comp.terminate",
+                "ctrl.release",
+                "audio.release",
+                "comp.release",
+            ]
+        );
+
+        let guard = UnwindGuard {
+            _module: PhantomData,
+            audio: &mut audio,
+            component: &mut comp,
+            controller: &mut ctrl,
+            component_connection: std::ptr::null_mut(),
+            controller_connection: std::ptr::null_mut(),
+            host: std::ptr::null_mut(),
+            handler: std::ptr::null_mut(),
+            component_initialized: true,
+            controller_is_separate: true,
+            controller_initialized: true,
+            handler_attached: true,
+            activated: true,
+            processing: true,
+            armed: true,
+        };
+        guard.disarm();
+        assert!(take_log().is_empty());
     }
 }
