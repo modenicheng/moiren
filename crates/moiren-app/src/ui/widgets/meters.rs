@@ -165,9 +165,9 @@ pub(crate) fn paint_channel_tracks(
             size(px(width), bounds.size.height),
         );
         if let Some(level) = levels.and_then(|levels| levels.get(index)) {
-            paint_meter_fill(track, *level, theme::border::DEFAULT, window);
+            paint_meter_fill(track, *level, theme::meter::TRACK, window);
         } else {
-            window.paint_quad(fill(track, theme::border::DEFAULT));
+            window.paint_quad(fill(track, theme::meter::TRACK));
         }
         // A held marker is not a new overload: trust the raw clip latch.
         paint_clip_lamp(

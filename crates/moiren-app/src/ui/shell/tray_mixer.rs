@@ -33,7 +33,7 @@ use crate::ui::presentation::{db_text, display_label, io_binding_name};
 use crate::ui::shared_frame::SharedFrame;
 use crate::ui::widgets::fader::{FaderScale, fader};
 use crate::ui::widgets::meters::{VERTICAL_CLIP_REACH, paint_clip_lamp, paint_meter_fill};
-use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
+use crate::ui::widgets::overlay_scrollbar::{notify_owner, overlay_scrollbar};
 use gpui_kit::base::ScrollbarAxis;
 use moiren_core::graph::{NodeId, NodeKind};
 
@@ -196,7 +196,52 @@ impl TrayMixer {
 }
 
 impl Render for TrayMixer {
-    fn render(&mut self, _window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let empty = strip_ids(&self.state.read(cx).snapshot.graph).is_empty();
+        // Keep the overlay scrollbar as a live sibling outside `.cached(...)`
+        // so its hover/drag hitboxes register freshly every frame.
+        let body = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                self.panel
+                    .clone()
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element(),
+            )
+            .when(!empty, |el| {
+                el.child(overlay_scrollbar(
+                    &self.strips_scroll,
+                    "scrollbar-tray-mixer-strips",
+                    ScrollbarAxis::Horizontal,
+                ))
+            });
+        let frame = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .rounded(px(theme::RADIUS_LG))
+            .border_1()
+            .border_color(theme::border::STRONG)
+            .bg(theme::surface::PANEL)
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(theme::SPACE_2))
+                    .px(px(theme::SPACE_3))
+                    .h(px(theme::size::PANEL_HEADER_HEIGHT))
+                    .border_b_1()
+                    .border_color(theme::border::DEFAULT)
+                    .child(heading(t!("Mixer")))
+                    .child(div().flex_1())
+                    .child(open_button(cx)),
+            )
+            .child(body);
         let root = div()
             .id("tray-mixer")
             .track_focus(&self.focus)
@@ -207,12 +252,7 @@ impl Render for TrayMixer {
             })
             .size_full()
             .relative()
-            .child(
-                self.panel
-                    .clone()
-                    .cached(StyleRefinement::default().size_full())
-                    .into_any_element(),
-            )
+            .child(frame)
             .child(self.meter_layer.clone());
         #[cfg(windows)]
         let root = root
@@ -285,51 +325,18 @@ impl CachedPanel for TrayPanel {
             ));
         }
 
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .rounded(px(theme::RADIUS_LG))
-            .border_1()
-            .border_color(theme::border::STRONG)
-            .bg(theme::surface::PANEL)
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(theme::SPACE_2))
-                    .px(px(theme::SPACE_3))
-                    .h(px(theme::size::PANEL_HEADER_HEIGHT))
-                    .border_b_1()
-                    .border_color(theme::border::DEFAULT)
-                    .child(heading(t!("Mixer")))
-                    .child(div().flex_1())
-                    .child(open_button(cx)),
-            )
-            .child(if empty {
-                div()
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .px(px(theme::SPACE_4))
-                    .child(label(t!("No strips · open Moiren to build a graph")))
-                    .into_any_element()
-            } else {
-                scroll_region(
-                    "scrollbar-tray-mixer-strips",
-                    &owner.strips_scroll,
-                    ScrollbarAxis::Horizontal,
-                    strips,
-                )
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
+        if empty {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(theme::SPACE_4))
+                .child(label(t!("No strips · open Moiren to build a graph")))
                 .into_any_element()
-            })
-            .into_any_element()
+        } else {
+            strips.gpui_test_observe().into_any_element()
+        }
     }
 
     fn on_rebuild(&self, owner: &mut Self::Owner) {
@@ -421,8 +428,7 @@ fn strip(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(theme::TEXT_SM))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_role(theme::TextRole::LabelStrong)
                         .text_color(theme::fg::PRIMARY)
                         .child(display_label(entry)),
                 )
@@ -500,8 +506,7 @@ fn strip(
                 .pb(px(10.))
                 .child(
                     div()
-                        .font_family(theme::FONT_MONO)
-                        .text_size(px(theme::TEXT_CAPTION))
+                        .text_role(theme::TextRole::MetricSm)
                         .text_color(theme::fg::SECONDARY)
                         .child(db_text(fader_readout_gain(
                             flyout.faders.get(&id),
@@ -521,8 +526,8 @@ fn binding_line(id: NodeId, binding: String) -> impl IntoElement {
         .id(SharedString::from(format!("tray-strip-binding-{id:?}")))
         .min_w_0()
         .h(px(BINDING_LINE_HEIGHT))
+        .text_role(theme::TextRole::LabelSm)
         .line_height(px(BINDING_LINE_HEIGHT))
-        .text_size(px(theme::TEXT_CAPTION))
         .text_color(theme::fg::SECONDARY)
         .truncate()
         .child(binding)
@@ -559,9 +564,8 @@ fn unity_mark(id: NodeId) -> impl IntoElement {
                 .top(relative(FaderScale::position(1.)))
                 .mt(px(-UNITY_LABEL_HEIGHT / 2.))
                 .w(px(UNITY_LABEL_WIDTH))
+                .text_role(theme::TextRole::MetricSm)
                 .line_height(px(UNITY_LABEL_HEIGHT))
-                .font_family(theme::FONT_MONO)
-                .text_size(px(theme::TEXT_CAPTION))
                 .text_center()
                 .text_color(theme::fg::MUTED)
                 .child(t!("0").into_owned()),
@@ -737,8 +741,8 @@ fn paint_flyout_meter(
     for (channel, clip) in clips.iter().take(count).enumerate() {
         let track = flyout_meter_track(bounds, channel, count);
         match levels.get(channel).copied().flatten() {
-            Some(level) => paint_meter_fill(track, level, theme::border::DEFAULT, window),
-            None => window.paint_quad(fill(track, theme::border::DEFAULT)),
+            Some(level) => paint_meter_fill(track, level, theme::meter::TRACK, window),
+            None => window.paint_quad(fill(track, theme::meter::TRACK)),
         }
         paint_clip_lamp(track, Axis::Vertical, *clip, window);
     }
