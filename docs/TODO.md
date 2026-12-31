@@ -107,5 +107,5 @@
   - 验证工具与未实机核验：`U6`（是否增补 `940×600` 内置 `ui_capture` 场景）；`940×600` / `1024×720` 推子轨高实测、干净 VM 上内嵌 Cascadia Mono 渲染与 DirectWrite 600 实例抽测、设备检查器底部三按钮折行复核。
 - **12-13 审计 D10 后续（未做，见[12-13 审计](audit/2026-12-13/README.md)）**：
   启动策略从后端配置中迁出；自动保存是否常驻「已保存」指示；快捷键页（全局快捷键已随 #315 落地，仅余 Settings 快捷键查看/配置页）。
-- **2026-12-21 审计残余（82/90 已随 #302–#308 合并，原目录已于 2026-12-30 清理并留存于 git 历史）**：`05-k3`（compressor/gate/limiter `process_linked` 骨架去重，原对账误标已修）；`X12`（`ExecutionPlan::prepare_compiled_inner` 仍查活体 processor）；`X13`（VAD / virtual boundary `Drop` 缺少 join deadline）；`08-3` 残余（`AppSnapshot.professional_observations` 平台类型仍直通 UI）；`06-8`（ASIO detach 忙等）；`07-9`（VAD 10 ms 轮询）。
+- **2026-12-21 审计残余（82/90 已随 #302–#308 合并，`05-k3` 已随 #336 实际去重闭合，原目录已于 2026-12-30 清理并留存于 git 历史）**：`X12`（`ExecutionPlan::prepare_compiled_inner` 仍查活体 processor）；`X13`（VAD / virtual boundary `Drop` 缺少 join deadline）；`08-3` 残余（`AppSnapshot.professional_observations` 平台类型仍直通 UI）；`06-8`（ASIO detach 忙等）；`07-9`（VAD 10 ms 轮询）。
 - **2026-11-03 审计遗留线索**：仅余「多实例共享 autosave」待定；其余四项（损坏 autosave 隔离与恢复、状态栏自动保存失败提示、启动清理孤儿 `.tmp`、undo/redo 取消 `connection_drag` 等在途画布手势）已收口。
