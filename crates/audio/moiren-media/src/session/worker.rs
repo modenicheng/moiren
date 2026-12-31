@@ -108,6 +108,11 @@ pub(super) struct Worker {
     /// reattach). Consumed when that frame is actually pushed, so the
     /// `(origin, baseline)` pair anchors to a frame the ring really holds.
     boundary: Option<u64>,
+    /// Number of samples at the front of `mapped` that precede `boundary`
+    /// (for example the flushed resampler tail on a loop wrap). `push_mapped`
+    /// finishes those pre-boundary frames before anchoring `(origin, baseline)`
+    /// onto the first post-boundary frame.
+    boundary_offset: usize,
     /// Play/pause the worker took while a load is in flight: the newest
     /// intent decides that load's autoplay when it opens, the same rule the
     /// mailbox applies before the worker takes the load. Whatever arrives
@@ -134,6 +139,7 @@ impl Worker {
             parked_seek: None,
             wait: None,
             boundary: None,
+            boundary_offset: 0,
             autoplay_intent: None,
             decoded: Vec::with_capacity(DECODE_FRAMES * MAX_CHANNELS),
             resampled: Vec::new(),
@@ -328,6 +334,8 @@ impl Worker {
         self.parked_seek = None;
         self.mapped.clear();
         self.mapped_pos = 0;
+        self.boundary = None;
+        self.boundary_offset = 0;
         if self.ring_drained() {
             self.open_track(request);
         } else {
@@ -392,6 +400,7 @@ impl Worker {
         // The first queued frame re-anchors `(origin, baseline)` onto the
         // target, the same way a fresh load anchors onto zero.
         self.boundary = Some(target);
+        self.boundary_offset = 0;
         if self.ring_drained() {
             self.complete_seek(resume);
         } else {
@@ -428,6 +437,7 @@ impl Worker {
             feed.set_gate(MediaGate::Paused);
         }
         self.boundary = Some(resume.target);
+        self.boundary_offset = 0;
         self.fill(true);
         // The verdict holds the mailbox lock throughout, so a command
         // enqueued since the worker last looked settles here, in order: a
@@ -492,6 +502,8 @@ impl Worker {
         self.track = None;
         self.mapped.clear();
         self.mapped_pos = 0;
+        self.boundary = None;
+        self.boundary_offset = 0;
         let drained = self.ring_drained();
         let mut core = self.shared.core();
         if let Some(feed) = core.feed.as_ref() {
@@ -537,7 +549,9 @@ impl Worker {
         let decoder = match opened {
             Ok(decoder) => decoder,
             Err(error) => {
-                self.fail_with(error);
+                if !self.open_superseded(request.id) {
+                    self.fail_with(error);
+                }
                 return;
             }
         };
@@ -549,10 +563,22 @@ impl Worker {
             // for the pipeline's own gate; it maps onto the same verdict the
             // probe would have produced.
             Err(_) => {
-                self.fail_with(MediaError::Rate);
+                if !self.open_superseded(request.id) {
+                    self.fail_with(MediaError::Rate);
+                }
                 return;
             }
         };
+        // Ignore a superseded open before prefilling so stale audio is never
+        // queued and a waiting newer Load keeps ownership of the switch.
+        if self.open_superseded(request.id) {
+            self.autoplay_intent = None;
+            self.mapped.clear();
+            self.mapped_pos = 0;
+            self.boundary = None;
+            self.boundary_offset = 0;
+            return;
+        }
         let total = info
             .duration_frames
             .map(|frames| rescale_frames(frames, info.sample_rate, self.processing_rate));
@@ -575,22 +601,32 @@ impl Worker {
         // A fresh track restarts the position at zero: the anchor lands when
         // the first frame of the prefill reaches the ring.
         self.boundary = Some(0);
+        self.boundary_offset = 0;
         self.fill(true);
         // The verdict holds the mailbox lock throughout, so a command
         // enqueued since the worker last looked — anything that arrived
         // while this source was opening — settles here, in order, instead of
         // being applied one iteration later to a track that already opened:
-        // a waiting stop voids the open, and a waiting play/pause (or the
-        // autoplay a waiting load already folded one into) decides this
-        // track exactly like an intent taken during the switch. `pause` and
-        // `stop` hold the same lock across their own immediate flip, so each
-        // of them meets this verdict whole: either its command is in the
-        // mailbox for it, or its flip finds the track already open.
+        // a waiting stop voids the open, a waiting newer Load supersedes it
+        // (leaving the Load in the mailbox for the next iteration), and a
+        // waiting play/pause decides this track exactly like an intent taken
+        // during the switch.
         let mut slot = self.shared.cmd.lock().unwrap_or_else(|p| p.into_inner());
         if matches!(slot.as_ref(), Some(Command::Stop)) {
             slot.take();
             drop(slot);
             self.abandon();
+            return;
+        }
+        if matches!(slot.as_ref(), Some(Command::Load(_)))
+            || self.shared.core().load_id != request.id
+        {
+            self.track = None;
+            self.autoplay_intent = None;
+            self.mapped.clear();
+            self.mapped_pos = 0;
+            self.boundary = None;
+            self.boundary_offset = 0;
             return;
         }
         // `unwrap_or` is eager on purpose: an intent taken earlier in this
@@ -637,6 +673,8 @@ impl Worker {
         self.parked_seek = None;
         self.mapped.clear();
         self.mapped_pos = 0;
+        self.boundary = None;
+        self.boundary_offset = 0;
         let mut core = self.shared.core();
         core.state = PlaybackState::Failed;
         core.error = Some(error);
@@ -742,6 +780,7 @@ impl Worker {
         // re-anchors `(origin, baseline)` when the first seeked frame is
         // queued, keeping the position continuous across the swap.
         self.boundary = Some(rescale_frames(heard, previous_rate, processing_rate));
+        self.boundary_offset = 0;
         // Hold the new feed paused while prefilling (unless a stop or failure
         // already ended the span), then settle Play vs Paused vs Stop under
         // the mailbox lock — the same ordering rule `open_track` and
@@ -919,10 +958,14 @@ impl Worker {
         if track.eof {
             let looping = self.shared.core().loop_current;
             if looping {
+                // Flush the pre-wrap resampler tail into `mapped` before
+                // resetting for the next lap, and defer re-anchoring
+                // `(origin, baseline)` until those pre-wrap samples have
+                // drained into the ring.
+                flush_resampler(track, &mut self.resampled, &mut self.mapped, out_channels);
                 track.rewind()?;
-                // The restart is a track boundary: the next queued frame
-                // re-anchors the position at the track start.
                 self.boundary = Some(0);
+                self.boundary_offset = self.mapped.len();
                 return Ok(false);
             }
             if prefill {
@@ -1040,6 +1083,7 @@ impl Worker {
             self.mapped.clear();
             self.mapped_pos = 0;
             self.boundary = None;
+            self.boundary_offset = 0;
             return true;
         };
         let played_before = feed.played_frames();
@@ -1048,12 +1092,19 @@ impl Worker {
         if have == 0 {
             self.mapped.clear();
             self.mapped_pos = 0;
+            self.boundary_offset = 0;
             return true;
         }
-        // One chunk at most: `take` is bounded by the ring's free space, so
-        // the push always accepts it whole; anything left over waits for the
-        // next fill iteration (the caller re-checks the watermark first).
-        let take = feed.free_frames().min(have);
+        // Keep pre-boundary (pre-wrap) and post-boundary frames in separate
+        // pushes so `(origin, baseline)` anchors on the exact first frame of
+        // the new lap rather than on buffered pre-wrap frames.
+        let before_boundary = pending_boundary.is_some() && self.boundary_offset > self.mapped_pos;
+        let chunk_limit = if before_boundary {
+            ((self.boundary_offset - self.mapped_pos) / channels).min(have)
+        } else {
+            have
+        };
+        let take = feed.free_frames().min(chunk_limit);
         if take == 0 {
             return false;
         }
@@ -1069,18 +1120,31 @@ impl Worker {
         if drained {
             self.mapped.clear();
             self.mapped_pos = 0;
+            self.boundary_offset = 0;
         }
-        // The pending boundary anchors with the first frame actually queued,
-        // using the played counter captured before the push (a push never
-        // moves it: only the RT side does).
+        // Only anchor when the first written frame sits at or past the pending
+        // boundary offset.
         if written > 0
+            && !before_boundary
             && let Some(origin) = pending_boundary
         {
             core.origin = origin;
             core.baseline = played_before;
             self.boundary = None;
+            self.boundary_offset = 0;
         }
         drained
+    }
+
+    /// True when a newer `Load` (or `Stop`) has already superseded `load_id`
+    /// inside the mailbox or `Core`. Lock order matches `enqueue_flipping`:
+    /// `cmd` before `core`.
+    fn open_superseded(&self, load_id: u64) -> bool {
+        let slot = self.shared.cmd.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(slot.as_ref(), Some(Command::Load(_))) {
+            return true;
+        }
+        self.shared.core().load_id != load_id
     }
 
     fn ring_drained(&self) -> bool {

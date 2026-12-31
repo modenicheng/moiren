@@ -607,3 +607,33 @@ fn compressor_every_parameter_samples_automation_and_preserves_cross_block_ramps
     check::<f32>();
     check::<f64>();
 }
+
+#[test]
+fn compressor_recovers_from_non_finite_input_without_latching() {
+    for link in [1.0, 0.0] {
+        let settings = CompressorSettings {
+            threshold_db: -18.0,
+            ratio: 4.0,
+            attack_ms: 1.0,
+            release_ms: 5.0,
+            knee_db: 0.0,
+            sidechain: SidechainSettings {
+                stereo_link: link,
+                ..SidechainSettings::default()
+            },
+            ..CompressorSettings::default()
+        };
+        let samples = vec![
+            vec![f64::NAN, f64::INFINITY, 0.5, 0.5, 0.5, 0.5],
+            vec![0.5, f64::NEG_INFINITY, 0.5, 0.5, 0.5, 0.5],
+        ];
+        let output = render::<f64>(settings, &samples, &[6], false, 48_000.0);
+        for ch in &output {
+            assert!(
+                ch.iter().all(|s| s.is_finite()),
+                "compressor latched non-finite at link={link}: {ch:?}"
+            );
+            assert!(ch[2].abs() > 0.0, "compressor must recover at link={link}");
+        }
+    }
+}

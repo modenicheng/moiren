@@ -317,3 +317,105 @@ fn eq_empty_disabled_and_neutral_bands_preserve_the_signal() {
         assert!(settings.magnitude_db(48_000.0, 500.0).abs() < 1e-12);
     }
 }
+
+#[test]
+fn eq_recovers_from_non_finite_input_and_flushes_denormals() {
+    let settings = EqSettings {
+        bands: vec![
+            EqBand {
+                id: 0,
+                shape: EqShape::Bell,
+                frequency_hz: 1_000.0,
+                gain_db: 6.0,
+                q: 2.0,
+                ..EqBand::default()
+            },
+            EqBand {
+                id: 1,
+                shape: EqShape::LowCut,
+                slope: EqSlope::Db6,
+                frequency_hz: 200.0,
+                ..EqBand::default()
+            },
+        ],
+    };
+    let mut arena = BufferArena::<f64>::new(
+        &[BufferSlotLayout {
+            channels: 1,
+            capacity_frames: 128,
+        }; 2],
+        8192,
+    )
+    .unwrap();
+    let mut input = vec![0.0; 128];
+    input[0] = f64::NAN;
+    input[1] = f64::INFINITY;
+    input[2] = 0.5;
+    input[10] = 1e-35;
+    let write = arena
+        .prepare_io(&[PortAccess::Write {
+            port: 0,
+            slot: arena.slot(0).unwrap(),
+        }])
+        .unwrap();
+    arena
+        .with_io(&write, 0..128, |io| {
+            let ProcessIo::Separate { mut outputs, .. } = io else {
+                panic!()
+            };
+            outputs
+                .get_mut(0)
+                .unwrap()
+                .channel_mut(0)
+                .copy_from_slice(&input);
+        })
+        .unwrap();
+    let io = arena
+        .prepare_io(&[
+            PortAccess::Read {
+                port: 0,
+                slot: arena.slot(0).unwrap(),
+            },
+            PortAccess::Write {
+                port: 0,
+                slot: arena.slot(1).unwrap(),
+            },
+        ])
+        .unwrap();
+    let (_, parameters) =
+        parameter_channel(Eq::parameters(PROCESSOR, &settings), 1, 1, 1, 16).unwrap();
+    let bindings = parameters.bindings(PROCESSOR);
+    let mut eq = Eq::for_layout(1, &settings);
+    arena
+        .with_io(&io, 0..128, |io| {
+            eq.process(
+                &ProcessContext {
+                    timeline_start: 0,
+                    frames: 128,
+                    processing_sr: 48_000.0,
+                    ..CONTEXT
+                },
+                io,
+                parameters.view(&bindings),
+                crate::signal::ProcessSignals::empty(&mut ()),
+            )
+        })
+        .unwrap();
+    let read = arena
+        .prepare_io(&[PortAccess::Read {
+            port: 0,
+            slot: arena.slot(1).unwrap(),
+        }])
+        .unwrap();
+    arena
+        .with_io(&read, 0..128, |io| {
+            let ProcessIo::ReadOnly { inputs } = io else {
+                panic!()
+            };
+            let block = inputs.get(0).unwrap();
+            let ch = block.channel(0);
+            assert!(ch.iter().all(|s| s.is_finite()), "EQ latched non-finite");
+            assert!(ch[2].abs() > 0.0, "EQ must recover for finite input");
+        })
+        .unwrap();
+}

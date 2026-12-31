@@ -107,19 +107,32 @@ impl<S: ProcessingSample> RtProcessor<S> for Send {
             }
             let gain = params.float(Self::GAIN).expect("validated send gain");
             let pan = params.float(Self::PAN).expect("validated send pan");
+            let hoisted = gain.constant_value().zip(pan.constant_value());
             for (channel, (src, dst)) in input.channels().zip(output.channels_mut()).enumerate() {
-                for (i, (src, dst)) in src.iter().zip(dst.iter_mut()).enumerate() {
-                    let position = pan.sample(i);
+                if let Some((g, p)) = hoisted {
                     let balance = if self.channels != 2 {
                         1.0
                     } else {
-                        Pan::coefficient(channel, position)
+                        Pan::coefficient(channel, p)
                     };
                     // Balance is in [0, 1]. Form the finite coefficient before
                     // scaling audio, so a fully attenuated channel cannot turn
                     // an avoidable gain overflow into NaN.
-                    let coefficient = gain.sample(i) * balance;
-                    *dst = S::from_f64(src.to_f64() * coefficient);
+                    let coefficient = g * balance;
+                    for (src, dst) in src.iter().zip(dst.iter_mut()) {
+                        *dst = S::from_f64(src.to_f64() * coefficient);
+                    }
+                } else {
+                    for (i, (src, dst)) in src.iter().zip(dst.iter_mut()).enumerate() {
+                        let position = pan.sample(i);
+                        let balance = if self.channels != 2 {
+                            1.0
+                        } else {
+                            Pan::coefficient(channel, position)
+                        };
+                        let coefficient = gain.sample(i) * balance;
+                        *dst = S::from_f64(src.to_f64() * coefficient);
+                    }
                 }
             }
         }

@@ -590,7 +590,10 @@ impl SignalHub {
             .bus
             .has_business_demand()
     }
-    pub(crate) fn prune(&self, project: Option<&EngineProject>) {
+    /// Prunes stale topics and reader slots. Returns `true` if any stale topic
+    /// could not yet be unregistered (held by a live lease) so the caller
+    /// retries on a subsequent tick; `false` means the directory is clean.
+    pub(crate) fn prune(&self, project: Option<&EngineProject>) -> bool {
         let mut directory = self
             .directory
             .lock()
@@ -613,29 +616,30 @@ impl SignalHub {
             media,
             ..
         } = &mut *directory;
-        unregister_stale(bus, reductions, |(node, _), topic| {
+        let mut pending = false;
+        pending |= unregister_stale(bus, reductions, |(node, _), topic| {
             active_reductions.get(node).map(|source| &source.topic) != Some(topic)
         });
-        unregister_stale(bus, work_points, |(node, kind), _| {
+        pending |= unregister_stale(bus, work_points, |(node, kind), _| {
             active_reductions
                 .get(node)
                 .is_none_or(|source| source.kind != *kind)
         });
-        unregister_stale(bus, detector_levels, |node, _| {
+        pending |= unregister_stale(bus, detector_levels, |node, _| {
             active_reductions
                 .get(node)
                 .is_none_or(|source| source.kind != ReductionKind::Ducker)
         });
-        unregister_stale(bus, effective_sources, |(node, _), topic| {
+        pending |= unregister_stale(bus, effective_sources, |(node, _), topic| {
             active_effective_sources
                 .get(node)
                 .map(|source| &source.topic)
                 != Some(topic)
         });
-        unregister_stale(bus, spectra, |(node, ..), topic| {
+        pending |= unregister_stale(bus, spectra, |(node, ..), topic| {
             active_spectra.get(node) != Some(topic)
         });
-        unregister_stale(bus, levels, |(node, ..), topic| {
+        pending |= unregister_stale(bus, levels, |(node, ..), topic| {
             active_levels.get(node) != Some(topic)
         });
         if let Some(project) = project {
@@ -646,6 +650,7 @@ impl SignalHub {
                 matches!(config, NodeConfig::MediaPlaylist(_))
             });
         }
+        pending
     }
 }
 
@@ -682,21 +687,26 @@ fn install_slots<T>(
 /// Shared prune step of every topic family: collect the entries `stale`
 /// reports, unregister them from the bus, and drop only the ones that
 /// unregistered cleanly (a busy lease keeps its entry for a later prune).
+/// Returns `true` when at least one stale entry stayed registered.
 fn unregister_stale<K: Ord + Copy, T: Shape>(
     bus: &mut Bus,
     cache: &mut BTreeMap<K, Topic<T>>,
     stale: impl Fn(&K, &Topic<T>) -> bool,
-) {
+) -> bool {
     let removed: Vec<_> = cache
         .iter()
         .filter(|(key, topic)| stale(key, topic))
         .map(|(&key, topic)| (key, topic.clone()))
         .collect();
+    let mut pending = false;
     for (key, topic) in removed {
         if bus.unregister(&topic).is_ok() {
             cache.remove(&key);
+        } else {
+            pending = true;
         }
     }
+    pending
 }
 
 /// Shared error mapping of every bus/host failure this hub surfaces to the

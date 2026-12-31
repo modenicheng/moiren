@@ -2495,3 +2495,61 @@ fn a_pending_load_survives_swap_feed_without_leaking_autoplay() {
     assert_eq!(opened.state, PlaybackState::Playing);
     assert_eq!(opened.total_frames, Some(8_000));
 }
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "parks the worker behind a channel handshake and a wall-clock wait"
+)]
+fn stale_open_track_superseded_by_newer_load_does_not_play_old_track() {
+    let mut rig = Rig::new(RATE);
+    let deadline = test_deadline();
+    let (first_source, entered, release) = GatedSource::stage(WAV);
+    let first = rig.session.load_source(first_source, true);
+    entered
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .expect("worker entered first open_track");
+
+    // Supersede the first open with a second paused track before releasing it.
+    let second_wav = sine_wav_bytes(1_000.0, 0.5);
+    let second = rig.session.load_source(box_cursor(&second_wav), false);
+    assert_ne!(first, second);
+    release.send(()).expect("release first open_track");
+    drop(release);
+
+    rig.pump_while(128, deadline, |status, _| {
+        status.load_id == second && !status.switching
+    });
+    let settled = rig.session.status();
+    assert_eq!(settled.load_id, second);
+    assert_eq!(settled.state, PlaybackState::Paused);
+    assert_eq!(settled.total_frames, Some(4_000));
+    assert!(!settled.switching);
+    assert_eq!(rig.gate(), MediaGate::Paused);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn loop_wrap_with_resampling_flushes_tail_and_defers_boundary_anchor() {
+    // Run at a different rate from the 8 kHz WAV fixture so the resampler has
+    // a real FIR tail to flush on loop wrap.
+    let mut rig = Rig::new(16_000);
+    rig.session.set_loop_current(true);
+    let short_wav = sine_wav_bytes(440.0, 0.15);
+    rig.session.load_source(box_cursor(&short_wav), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |_, served| served >= 12_000);
+    let mid = rig.session.status();
+    assert_eq!(mid.state, PlaybackState::Playing);
+    assert_eq!(mid.error, None);
+    let wraps = rig
+        .trace
+        .windows(2)
+        .filter(|window| window[0] > 1_500 && window[1] < 1_000)
+        .count();
+    assert!(wraps >= 2, "expected multiple resampled loop wraps");
+}

@@ -1,5 +1,5 @@
 use super::{EqBand, EqShape, EqSlope};
-use crate::processor::builtin::dynamics::sanitize_sample_rate;
+use crate::processor::builtin::dynamics::{sanitize_sample_rate, sanitize_state};
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -63,14 +63,21 @@ impl Section {
 
     #[inline]
     fn process(self, state: &mut State, input: f64) -> f64 {
-        match self {
+        if !input.is_finite() {
+            *state = State::default();
+            return 0.0;
+        }
+        if !state.band.is_finite() || !state.low.is_finite() {
+            *state = State::default();
+        }
+        let out = match self {
             Self::Identity => input,
             Self::OnePole {
                 step, high_pass, ..
             } => {
                 let delta = (input - state.low) * step;
                 let low = delta + state.low;
-                state.low = low + delta;
+                state.low = sanitize_state(low + delta);
                 if high_pass { input - low } else { low }
             }
             Self::TwoPole {
@@ -87,10 +94,16 @@ impl Section {
                 let delta = input - state.low;
                 let band = a1 * state.band + a2 * delta;
                 let low = state.low + a2 * state.band + a3 * delta;
-                state.band = 2.0 * band - state.band;
-                state.low = 2.0 * low - state.low;
+                state.band = sanitize_state(2.0 * band - state.band);
+                state.low = sanitize_state(2.0 * low - state.low);
                 direct * input + band_mix * band + low_mix * low
             }
+        };
+        if out.is_finite() {
+            out
+        } else {
+            *state = State::default();
+            0.0
         }
     }
 

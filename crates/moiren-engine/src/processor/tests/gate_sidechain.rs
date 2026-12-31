@@ -1953,3 +1953,49 @@ fn static_parameters_render_bit_identically_through_the_per_frame_path() {
     assert_equal(&hoisted[0], &per_frame[0]);
     assert_equal(&hoisted[1], &per_frame[1]);
 }
+
+#[test]
+fn gate_recovers_from_non_finite_input_without_latching() {
+    for link in [1.0, 0.0] {
+        for ratio in [100.0, 4.0] {
+            let settings = GateSettings {
+                threshold_db: -30.0,
+                attack_ms: 1.0,
+                release_ms: 5.0,
+                hold_ms: 0.0,
+                range_db: -60.0,
+                ratio,
+                knee_db: 0.0,
+                sidechain: SidechainSettings {
+                    stereo_link: link,
+                    ..SidechainSettings::default()
+                },
+                ..GateSettings::default()
+            };
+            let main = vec![
+                vec![f64::NAN, f64::INFINITY, 0.5, 0.5, 0.5, 0.5],
+                vec![0.5, f64::NEG_INFINITY, 0.5, 0.5, 0.5, 0.5],
+            ];
+            let output = render_kernel::<f64, _>(
+                Gate::new(2),
+                Gate::parameters(PROCESSOR, settings).to_vec(),
+                &main,
+                None,
+                &[6],
+                false,
+                &[],
+                48_000.0,
+            );
+            for ch in &output {
+                assert!(
+                    ch.iter().all(|s| s.is_finite()),
+                    "gate latched non-finite at link={link}, ratio={ratio}: {ch:?}"
+                );
+                assert!(
+                    ch[2].abs() > 0.0,
+                    "gate must recover at link={link}, ratio={ratio}"
+                );
+            }
+        }
+    }
+}

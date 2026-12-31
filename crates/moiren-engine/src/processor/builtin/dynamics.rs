@@ -13,7 +13,9 @@ use crate::{
 };
 use moiren_core::protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId};
 
-use super::sidechain::EffectiveSource;
+use super::sidechain::{EffectiveSource, SidechainConditioner, SidechainControls, SidechainFrame};
+use crate::buffer::{AudioBlock, FrameIo};
+use crate::sample::ProcessingSample;
 use moiren_signal::{ErasedBinding, LatestValue, PreparedPublisher, PublisherHandle};
 
 /// The paired observation topics of a signal-publishing dynamics kernel
@@ -233,7 +235,131 @@ impl DynamicsSignals {
 
 /// dB to linear amplitude for the linked detectors and gain stages.
 pub(crate) fn db_to_gain(db: f64) -> f64 {
-    10.0_f64.powf(db / 20.0)
+    if db == 0.0 {
+        1.0
+    } else {
+        10.0_f64.powf(db / 20.0)
+    }
+}
+
+/// Non-finite and subnormal guard for persistent DSP filter/envelope state.
+/// `-600 dBFS` (`1e-30`) sits far below any audible or `f32`-representable
+/// floor, so decaying tails snap cleanly to zero without altering real audio.
+pub(crate) const DENORMAL_FLOOR: f64 = 1e-30;
+
+#[inline]
+pub(crate) fn sanitize_sample(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+#[inline]
+pub(crate) fn sanitize_state(value: f64) -> f64 {
+    if value.is_finite() && value.abs() >= DENORMAL_FLOOR {
+        value
+    } else {
+        0.0
+    }
+}
+
+/// Shared scratch and signal state borrowed by [`process_linked_frames`]
+/// (audit 05-k3). Disjoint fields let callers mutate their own envelope slice
+/// and link flag inside the detection closure without extra indirection.
+pub(super) struct LinkedScratch<'a> {
+    pub(super) conditioner: &'a mut SidechainConditioner,
+    pub(super) main_frame: &'a mut [f64],
+    pub(super) side_frame: &'a mut [f64],
+    pub(super) gains: &'a mut [f64],
+    pub(super) signal: &'a mut Option<DynamicsSignals>,
+}
+
+/// Shared pre-/post-detection frame loop for the linked sidechain dynamics
+/// kernels (`Compressor`, `Gate`/`Expander`, `Limiter`; audit 05-k3). Every
+/// read is sanitized against non-finite samples before entering the
+/// conditioner or detector; `detect` computes per-channel gains and optionally
+/// returns a pre-gain scale (e.g. the limiter's input gain) to preserve exact
+/// multiplication order without adding an extra multiply for unity kernels.
+/// Zero allocation and zero locking.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn process_linked_frames<S, Io, const N: usize, B>(
+    scratch: LinkedScratch<'_>,
+    io: &mut Io,
+    feed: Option<AudioBlock<'_, S>>,
+    ramps: [FloatRamp; N],
+    side_ramps: [FloatRamp; 3],
+    controls: SidechainControls,
+    sample_rate: f64,
+    build_block: impl Fn([f64; N], [f64; 3], f64) -> B,
+    side_freqs: impl Fn(&B) -> (f64, f64),
+    mut detect: impl FnMut(&B, &[f64], &mut [f64], Option<&mut BlockPoint>) -> Option<f64>,
+) where
+    S: ProcessingSample,
+    Io: FrameIo<S>,
+    B: Copy,
+{
+    let sample_rate = sanitize_sample_rate(sample_rate);
+    scratch.conditioner.set_sample_rate(sample_rate);
+    let mut point = scratch.signal.as_mut().and_then(DynamicsSignals::block);
+    let channels = io.channel_count();
+    let hoisted = match (
+        constant_ramp_values(&ramps),
+        constant_ramp_values(&side_ramps),
+    ) {
+        (Some(values), Some(side)) => Some(build_block(values, side, sample_rate)),
+        _ => None,
+    };
+    for frame in 0..io.frames() {
+        // Complete detection before overwriting any linked channel.
+        for (channel, slot) in scratch.main_frame.iter_mut().enumerate().take(channels) {
+            *slot = sanitize_sample(io.read(channel, frame));
+        }
+        let feed_width = feed.as_ref().map_or(0, |feed| feed.channel_count());
+        if let Some(feed) = feed.as_ref() {
+            for (channel, slot) in scratch.side_frame.iter_mut().enumerate().take(feed_width) {
+                *slot = sanitize_sample(feed.channel(channel)[frame].to_f64());
+            }
+        }
+        let block = match hoisted {
+            Some(block) => block,
+            None => {
+                let values = ramps.map(|ramp| ramp.sample(frame));
+                let side = side_ramps.map(|ramp| ramp.sample(frame));
+                build_block(values, side, sample_rate)
+            }
+        };
+        let (hpf_freq_hz, lpf_freq_hz) = side_freqs(&block);
+        let sc = scratch.conditioner.frame(
+            &scratch.main_frame[..channels],
+            (feed_width > 0).then(|| &scratch.side_frame[..feed_width]),
+            SidechainFrame {
+                source: controls.source,
+                audition: controls.audition,
+                hpf_enabled: controls.hpf_enabled,
+                hpf_freq_hz,
+                lpf_enabled: controls.lpf_enabled,
+                lpf_freq_hz,
+            },
+        );
+        let pre_scale = detect(
+            &block,
+            sc.samples,
+            &mut scratch.gains[..channels],
+            point.as_deref_mut(),
+        );
+        for channel in 0..channels {
+            let out = match pre_scale {
+                Some(scale) => scratch.main_frame[channel] * scale * scratch.gains[channel],
+                None => scratch.main_frame[channel] * scratch.gains[channel],
+            };
+            // Audition blends the conditioned detection signal in; the plain
+            // path must not add a single multiplication (R-af).
+            let out = if sc.audition_mix > 0.0 {
+                (1.0 - sc.audition_mix) * out + sc.audition_mix * sc.samples[channel]
+            } else {
+                out
+            };
+            io.write(channel, frame, S::from_f64(sanitize_sample(out)));
+        }
+    }
 }
 
 /// Guard against non-finite or non-positive rates reaching the DSP kernels;
@@ -461,5 +587,19 @@ mod tests {
         }
         let expected = -(-(steps as f64) / samples).exp_m1();
         assert!((current - expected).abs() <= expected * 1e-9);
+    }
+
+    #[test]
+    fn sanitize_and_unity_db_helpers_handle_non_finite_and_denormal_values() {
+        assert_eq!(db_to_gain(0.0), 1.0);
+        assert_eq!(db_to_gain(-0.0), 1.0);
+        assert_eq!(sanitize_sample(f64::NAN), 0.0);
+        assert_eq!(sanitize_sample(f64::INFINITY), 0.0);
+        assert_eq!(sanitize_sample(f64::NEG_INFINITY), 0.0);
+        assert_eq!(sanitize_sample(0.25), 0.25);
+        assert_eq!(sanitize_state(f64::NAN), 0.0);
+        assert_eq!(sanitize_state(1e-35), 0.0);
+        assert_eq!(sanitize_state(-1e-35), 0.0);
+        assert_eq!(sanitize_state(1e-20), 1e-20);
     }
 }

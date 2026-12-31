@@ -255,62 +255,111 @@ impl<S: ProcessingSample> RtProcessor<S> for ChannelStrip {
             // `mode` is block-constant, so each variant specializes the loop.
             let stereo = self.channels == 2;
             let divisor = self.channels as f64;
+            let hoisted = balance.constant_value().zip(gain.constant_value());
             match mode {
                 ChannelMode::Normal => {
                     for (channel, samples) in output.channels_mut().enumerate() {
                         let source = input.channel(channel);
-                        for (frame, sample) in samples.iter_mut().enumerate() {
-                            let value = source[frame].to_f64();
+                        if let Some((bal, g)) = hoisted {
                             let coefficient = if stereo {
-                                Pan::coefficient(channel, balance.sample(frame))
+                                Pan::coefficient(channel, bal)
                             } else {
                                 1.
                             };
-                            *sample = S::from_f64(value * coefficient * gain.sample(frame));
+                            for (frame, sample) in samples.iter_mut().enumerate() {
+                                *sample = S::from_f64(source[frame].to_f64() * coefficient * g);
+                            }
+                        } else {
+                            for (frame, sample) in samples.iter_mut().enumerate() {
+                                let value = source[frame].to_f64();
+                                let coefficient = if stereo {
+                                    Pan::coefficient(channel, balance.sample(frame))
+                                } else {
+                                    1.
+                                };
+                                *sample = S::from_f64(value * coefficient * gain.sample(frame));
+                            }
                         }
                     }
                 }
                 ChannelMode::Swap => {
                     for (channel, samples) in output.channels_mut().enumerate() {
                         let source = input.channel(self.channels - channel - 1);
-                        for (frame, sample) in samples.iter_mut().enumerate() {
-                            let value = source[frame].to_f64();
+                        if let Some((bal, g)) = hoisted {
                             let coefficient = if stereo {
-                                Pan::coefficient(channel, balance.sample(frame))
+                                Pan::coefficient(channel, bal)
                             } else {
                                 1.
                             };
-                            *sample = S::from_f64(value * coefficient * gain.sample(frame));
+                            for (frame, sample) in samples.iter_mut().enumerate() {
+                                *sample = S::from_f64(source[frame].to_f64() * coefficient * g);
+                            }
+                        } else {
+                            for (frame, sample) in samples.iter_mut().enumerate() {
+                                let value = source[frame].to_f64();
+                                let coefficient = if stereo {
+                                    Pan::coefficient(channel, balance.sample(frame))
+                                } else {
+                                    1.
+                                };
+                                *sample = S::from_f64(value * coefficient * gain.sample(frame));
+                            }
                         }
                     }
                 }
                 ChannelMode::Solo(selected) => {
                     for (channel, samples) in output.channels_mut().enumerate() {
                         let source = input.channel(selected);
-                        for (frame, sample) in samples.iter_mut().enumerate() {
-                            let value = source[frame].to_f64();
+                        if let Some((bal, g)) = hoisted {
                             let coefficient = if stereo {
-                                Pan::coefficient(channel, balance.sample(frame))
+                                Pan::coefficient(channel, bal)
                             } else {
                                 1.
                             };
-                            *sample = S::from_f64(value * coefficient * gain.sample(frame));
+                            for (frame, sample) in samples.iter_mut().enumerate() {
+                                *sample = S::from_f64(source[frame].to_f64() * coefficient * g);
+                            }
+                        } else {
+                            for (frame, sample) in samples.iter_mut().enumerate() {
+                                let value = source[frame].to_f64();
+                                let coefficient = if stereo {
+                                    Pan::coefficient(channel, balance.sample(frame))
+                                } else {
+                                    1.
+                                };
+                                *sample = S::from_f64(value * coefficient * gain.sample(frame));
+                            }
                         }
                     }
                 }
                 ChannelMode::Mono => {
                     for (channel, samples) in output.channels_mut().enumerate() {
-                        for (frame, sample) in samples.iter_mut().enumerate() {
-                            let value = input
-                                .channels()
-                                .map(|samples| samples[frame].to_f64() / divisor)
-                                .sum::<f64>();
+                        if let Some((bal, g)) = hoisted {
                             let coefficient = if stereo {
-                                Pan::coefficient(channel, balance.sample(frame))
+                                Pan::coefficient(channel, bal)
                             } else {
                                 1.
                             };
-                            *sample = S::from_f64(value * coefficient * gain.sample(frame));
+                            for (frame, sample) in samples.iter_mut().enumerate() {
+                                let value = input
+                                    .channels()
+                                    .map(|samples| samples[frame].to_f64() / divisor)
+                                    .sum::<f64>();
+                                *sample = S::from_f64(value * coefficient * g);
+                            }
+                        } else {
+                            for (frame, sample) in samples.iter_mut().enumerate() {
+                                let value = input
+                                    .channels()
+                                    .map(|samples| samples[frame].to_f64() / divisor)
+                                    .sum::<f64>();
+                                let coefficient = if stereo {
+                                    Pan::coefficient(channel, balance.sample(frame))
+                                } else {
+                                    1.
+                                };
+                                *sample = S::from_f64(value * coefficient * gain.sample(frame));
+                            }
                         }
                     }
                 }

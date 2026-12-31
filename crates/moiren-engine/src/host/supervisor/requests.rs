@@ -44,7 +44,11 @@ impl<S: ProcessingSample> Supervisor<S> {
                             });
                             // An explicit resubmission can retry a transient
                             // plugin failure without changing stored settings.
-                            let retry_plugin_init = previous == self.project
+                            let unchanged = previous == self.project;
+                            if !unchanged {
+                                self.desired_dirty = true;
+                            }
+                            let retry_plugin_init = unchanged
                                 && self.active.as_ref().is_some_and(|active| {
                                     active.confirmed
                                         && active.graph == self.desired
@@ -152,6 +156,7 @@ impl<S: ProcessingSample> Supervisor<S> {
                     if matches!(timing, ParameterTiming::NextBlock) {
                         self.supersede_structural_value(target);
                         self.project.set_parameter(target, value);
+                        self.desired_dirty = true;
                     }
                     self.router
                         .accept(id, target, value, timing, ramp_frames, Some(receipt));
@@ -187,6 +192,7 @@ impl<S: ProcessingSample> Supervisor<S> {
                         parameter,
                     };
                     self.project.set_parameter(target, value);
+                    self.desired_dirty = true;
                 }
             }
         }
