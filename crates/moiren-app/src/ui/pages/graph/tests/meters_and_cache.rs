@@ -133,6 +133,49 @@ fn graph_meter_animation_does_not_rebuild_the_cached_page(cx: &mut gpui_kit::Tes
     finish_service(runtime);
 }
 
+#[gpui_kit::test]
+fn settings_blocks_graph_frame_demand_and_cancel_clears_inspector_drags(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (view, cx, runtime) = test_shell(cx);
+    let node = add_node(&view, cx, moiren_core::graph::NodeKind::Eq);
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = pages::WorkspaceView::Settings {
+            resume: pages::Page::Graph,
+        };
+        shell.graph_gestures.pan_grab = Some((0., 0.));
+        assert!(
+            !shell.frames_wanted(cx),
+            "settings must not pump hidden graph gestures"
+        );
+
+        let drag = crate::ui::inspector::dials::EqDrag {
+            node,
+            band: 0,
+            gain_adjustable: true,
+            frequency_hz: 1000.,
+            gain_db: 0.,
+            last_pos: point(px(0.), px(0.)),
+        };
+        let dyn_drag = crate::ui::inspector::dials::DynamicsDrag {
+            node,
+            primary: -18.,
+            secondary: 4.,
+            last_pos: point(px(0.), px(0.)),
+        };
+        shell.inspector.update(cx, |inspector, _| {
+            inspector.dials.eq_drag = Some(drag);
+            inspector.dials.dynamics_drag = Some(dyn_drag);
+        });
+        shell.cancel_active_gesture(cx);
+        let inspector = shell.inspector.read(cx);
+        assert!(inspector.dials.eq_drag.is_none());
+        assert!(inspector.dials.dynamics_drag.is_none());
+        assert!(shell.graph_gestures.pan_grab.is_none());
+    });
+    finish_service(runtime);
+}
+
 /// A cached view replays last frame's paint operations on cache hits, so the
 /// bars the cached canvas painted stand still there. The meter frame's
 /// overlay must repaint them from live ballistics on every animation-only

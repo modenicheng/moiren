@@ -262,7 +262,7 @@ impl StudioShell {
         // though: a grab that outlived the page (some lifecycle path missed
         // the mouse-up) must not starve the control-side poll, which is the
         // only meter pump the pages without hot layers have.
-        (self.drag_active() && self.presentation.page() == Page::Graph)
+        (self.drag_active() && self.presentation.workspace == WorkspaceView::Page(Page::Graph))
             || (self.frames_eligible(cx) && self.metering.frame_demand.any())
             // Application meters run on the process-loopback capture owner,
             // not the engine, so they keep animating with the session
@@ -282,7 +282,7 @@ impl StudioShell {
     /// session do. The page check stands in for the hot layer mounting, the
     /// same way the gesture arm above speaks for the canvas.
     fn handle_fading(&self) -> bool {
-        self.presentation.page() == Page::Graph
+        self.presentation.workspace == WorkspaceView::Page(Page::Graph)
             && self
                 .graph_view
                 .media_handle_fade
@@ -557,7 +557,10 @@ impl Render for StudioShell {
         // frame would unsubscribe meters that remain visible; other pages
         // hold no canvas-level demand of their own (the Matrix inspector's
         // node demand rides `update_node_meters`, never these canvas sets).
-        if !matches!(self.presentation.page(), Page::Graph | Page::Mixer) {
+        if !matches!(
+            self.presentation.workspace,
+            WorkspaceView::Page(Page::Graph | Page::Mixer)
+        ) {
             self.metering.meter_points.set((false, false));
             self.metering.node_meter_points.borrow_mut().clear();
             self.metering.node_spectrum_points.borrow_mut().clear();

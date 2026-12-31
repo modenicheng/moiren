@@ -189,6 +189,10 @@ pub(in crate::ui) fn sync(shell: &mut StudioShell, cx: &mut Context<StudioShell>
     let Some(confirm) = shell.graph_view.media_clear_confirm else {
         return;
     };
+    if confirm.expired(Instant::now()) {
+        shell.graph_view.media_clear_confirm = None;
+        return;
+    }
     let live = shell
         .state
         .read(cx)

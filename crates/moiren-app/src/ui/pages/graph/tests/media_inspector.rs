@@ -751,3 +751,23 @@ fn the_inspector_confirm_face_follows_the_shared_arming(cx: &mut gpui_kit::TestA
     assert_eq!(clears(&view, cx, node), 0, "the restore dispatches nothing");
     finish_service(runtime);
 }
+
+#[gpui_kit::test]
+fn clear_sync_drops_an_expired_confirmation(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    let node = add_node(&view, cx, NodeKind::MediaPlaylist);
+    add_two_tracks(&view, cx, node);
+    let playlist = active_playlist(&view, cx, node);
+    view.update(cx, |shell, cx| {
+        shell.graph_view.media_clear_confirm =
+            Some(crate::ui::pages::graph::media::clear::ClearConfirm {
+                node,
+                playlist,
+                armed_at: std::time::Instant::now()
+                    - crate::ui::pages::graph::media::clear::CLEAR_PATIENCE,
+            });
+        crate::ui::pages::graph::media::clear::sync(shell, cx);
+        assert!(shell.graph_view.media_clear_confirm.is_none());
+    });
+    finish_service(runtime);
+}

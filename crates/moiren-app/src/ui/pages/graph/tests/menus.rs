@@ -649,3 +649,59 @@ fn escape_closes_the_context_menu(cx: &mut gpui_kit::TestAppContext) {
     cx.update(|window, _| assert!(window.try_find("context-menu").is_none()));
     finish_service(runtime);
 }
+
+#[gpui_kit::test]
+fn inline_node_rename_tracks_open_state_cancels_on_escape_and_skips_noop_confirm(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use moiren_core::graph::NodeKind;
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
+    let node = add_node(&view, cx, NodeKind::Eq);
+    let (initial_label, initial_revision) = view.update(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph;
+        (
+            crate::ui::presentation::display_label(graph.node(node).unwrap()),
+            graph.candidate_revision,
+        )
+    });
+    view.update(cx, |shell, cx| {
+        shell.selection.node = Some(node);
+        shell.chrome.inspector_open = true;
+        cx.notify();
+    });
+    render(cx);
+
+    cx.update(|window, cx| window.click("node-name-rename", cx));
+    render(cx);
+    view.update(cx, |shell, cx| {
+        assert_eq!(shell.inspector.read(cx).node_name_editing, Some(node));
+        assert!(shell.inline_editor_open(cx));
+    });
+
+    // Escape discards the inline rename without editing the graph.
+    cx.simulate_keystrokes("escape");
+    render(cx);
+    view.update(cx, |shell, cx| {
+        assert_eq!(shell.inspector.read(cx).node_name_editing, None);
+        assert!(!shell.inline_editor_open(cx));
+        let graph = &shell.state.read(cx).snapshot.graph;
+        assert_eq!(
+            crate::ui::presentation::display_label(graph.node(node).unwrap()),
+            initial_label
+        );
+        assert_eq!(graph.candidate_revision, initial_revision);
+    });
+
+    // Confirming an unchanged label does not dispatch a no-op SetLabel edit.
+    cx.update(|window, cx| window.click("node-name-rename", cx));
+    render(cx);
+    view.update(cx, |shell, cx| {
+        shell.confirm_node_rename(cx);
+        shell.state.update(cx, |state, _| state.poll());
+        let graph = &shell.state.read(cx).snapshot.graph;
+        assert_eq!(shell.inspector.read(cx).node_name_editing, None);
+        assert_eq!(graph.candidate_revision, initial_revision);
+    });
+    finish_service(runtime);
+}

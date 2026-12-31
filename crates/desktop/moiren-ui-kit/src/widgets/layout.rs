@@ -759,6 +759,7 @@ impl RenderOnce for FaultBadge {
 pub struct RoutingTag {
     text: SharedString,
     tone: ChipTone,
+    inherit_colors: bool,
     style: StyleRefinement,
 }
 
@@ -767,12 +768,19 @@ impl RoutingTag {
         Self {
             text: text.into(),
             tone: theme::chip::NEUTRAL,
+            inherit_colors: false,
             style: StyleRefinement::default(),
         }
     }
     /// Sets the fill/ink pair (`theme::chip::SELECTED`, `chip::SIDECHAIN`, …).
     pub fn tone(mut self, tone: ChipTone) -> Self {
         self.tone = tone;
+        self
+    }
+    /// Omits the tag's own fill and ink so an interactive wrapper can own
+    /// resting and hover colors without being occluded.
+    pub fn inherit_colors(mut self) -> Self {
+        self.inherit_colors = true;
         self
     }
 }
@@ -785,18 +793,19 @@ impl Styled for RoutingTag {
 
 impl RenderOnce for RoutingTag {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let tag = div()
+        let mut tag = div()
             .flex_none()
             .flex()
             .items_center()
             .h(px(theme::ICON_SM))
             .px(px(3.))
             .rounded(px(theme::radius::XS))
-            .bg(self.tone.bg)
-            .text_color(self.tone.fg)
             .text_role(TextRole::MetricXs)
             .line_height(px(theme::LINE_CAPTION))
             .child(self.text);
+        if !self.inherit_colors {
+            tag = tag.bg(self.tone.bg).text_color(self.tone.fg);
+        }
         refined(tag, &self.style)
     }
 }

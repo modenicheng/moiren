@@ -33,7 +33,7 @@ fn detector(level: Option<f32>, threshold: f64) -> Div {
                         div()
                             .h_full()
                             .w(relative(fraction(20. * amplitude.log10())))
-                            .bg(theme::signal::SIDECHAIN),
+                            .bg(theme::meter::SIDECHAIN),
                     )
                 })
                 .child(

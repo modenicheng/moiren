@@ -139,7 +139,8 @@ impl StudioShell {
             });
         let inspector_node = parameters.map(|node| node.id);
         let preferences = self.preferences.values.meters;
-        let graph_visible = visible && self.presentation.page() == Page::Graph;
+        let graph_visible = visible
+            && self.presentation.workspace == crate::ui::pages::WorkspaceView::Page(Page::Graph);
         // The observation readout re-keys on status transitions immediately:
         // capture the pre-poll status so a transition inside the update
         // below can be told apart from an unchanged one (issue #118).

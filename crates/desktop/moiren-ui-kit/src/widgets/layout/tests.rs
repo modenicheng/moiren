@@ -414,6 +414,7 @@ fn new_primitives_keep_the_house_builder_contract() {
         FaultBadge::new().mt(px(2.)),
         FaultBadge::default(),
         RoutingTag::new("SC").tone(theme::chip::SELECTED).ml(px(4.)),
+        RoutingTag::new("AUX").inherit_colors(),
         NoticeBlock::warning()
             .tone(NoticeTone::Danger)
             .colors(theme::surface::RAISED, theme::fg::PRIMARY)

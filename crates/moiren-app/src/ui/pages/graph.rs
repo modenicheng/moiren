@@ -342,7 +342,12 @@ impl StudioShell {
             || self.graph_gestures.background_click.is_some();
         self.graph_gestures.pan_grab = None;
         self.graph_gestures.background_click = None;
-        let cancelled = gestures_cancelled || camera_active;
+        let inspector_drag_cancelled = self.inspector.update(cx, |inspector, _| {
+            let eq = inspector.dials.eq_drag.take().is_some();
+            let dynamics = inspector.dials.dynamics_drag.take().is_some();
+            eq || dynamics
+        });
+        let cancelled = gestures_cancelled || camera_active || inspector_drag_cancelled;
         // Keyboard focus stays on the canvas while the page's popovers are
         // open, so Escape lands here: it dismisses them too. The session
         // popover and the context menu ride along — they can be open on

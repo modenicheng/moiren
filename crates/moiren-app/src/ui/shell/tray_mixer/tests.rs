@@ -443,3 +443,29 @@ fn tray_mixer_fader_wheel_steps_and_double_click_resets(cx: &mut TestAppContext)
     handle.request_exit();
     runtime.join().unwrap();
 }
+
+#[test]
+fn flyout_meter_layout_renders_one_centered_bar_for_mono_and_two_for_stereo() {
+    use super::{
+        METER_BAR_GAP, METER_BAR_WIDTH, METER_WIDTH, flyout_meter_count, flyout_meter_track,
+    };
+    let bounds = gpui_kit::Bounds::new(point(px(10.), px(20.)), size(px(METER_WIDTH), px(100.)));
+
+    assert_eq!(flyout_meter_count(0), 1);
+    assert_eq!(flyout_meter_count(1), 1);
+    assert_eq!(flyout_meter_count(2), 2);
+    assert_eq!(flyout_meter_count(8), 2);
+
+    let mono = flyout_meter_track(bounds, 0, flyout_meter_count(1));
+    assert!((f32::from(mono.size.width) - METER_BAR_WIDTH).abs() < 1e-4);
+    assert!((f32::from(mono.center().x) - f32::from(bounds.center().x)).abs() < 1e-4);
+
+    let left = flyout_meter_track(bounds, 0, flyout_meter_count(2));
+    let right = flyout_meter_track(bounds, 1, flyout_meter_count(2));
+    assert!((f32::from(left.left()) - f32::from(bounds.left())).abs() < 1e-4);
+    assert!(
+        (f32::from(right.left() - left.right()) - METER_BAR_GAP).abs() < 1e-4,
+        "stereo bars keep the configured gap"
+    );
+    assert!((f32::from(right.right()) - f32::from(bounds.right())).abs() < 1e-4);
+}

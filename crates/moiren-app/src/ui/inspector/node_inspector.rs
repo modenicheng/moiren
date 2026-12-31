@@ -67,6 +67,15 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             .flex()
             .items_center()
             .gap(px(theme::SPACE_1))
+            .on_key_down({
+                let this = cx.entity();
+                move |event, _, cx| {
+                    if event.keystroke.key.as_str() == "escape" {
+                        this.update(cx, |shell, cx| shell.cancel_node_rename(cx));
+                        cx.stop_propagation();
+                    }
+                }
+            })
             .child(
                 crate::ui::widgets::text_input(&shell.inspector.read(cx).node_name).id("node-name"),
             )
@@ -516,7 +525,14 @@ impl StudioShell {
             return;
         };
         let label = input.read(cx).value().trim().to_string();
-        if !label.is_empty() {
+        let unchanged = self
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(id)
+            .is_some_and(|entry| label == crate::ui::presentation::display_label(entry));
+        if !label.is_empty() && !unchanged {
             self.state.update(cx, |state, _| {
                 state.dispatch(AppRequest::EditGraph(GraphEdit::SetLabel {
                     node: id,
