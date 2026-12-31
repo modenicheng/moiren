@@ -404,7 +404,7 @@ impl WorkPlot {
             return;
         };
         let tint = if point.source == EffectiveSource::External {
-            theme::signal::SIDECHAIN
+            theme::meter::SIDECHAIN
         } else {
             tint
         };
@@ -484,7 +484,7 @@ pub(in crate::ui) fn paint_dynamics_overlay(
         return;
     };
     let tint = if kind == NodeKind::Ducker {
-        theme::signal::SIDECHAIN
+        theme::meter::SIDECHAIN
     } else {
         super::node_catalog::kind_tint(kind)
     };
@@ -499,7 +499,7 @@ pub(in crate::ui) fn paint_dynamics_overlay(
         let frac = (obs.reduction_db / GR_METER_MAX_DB).clamp(0., 1.);
         let bar_h = plot.height() * frac;
         let bar_tint = if obs.source == EffectiveSource::External {
-            theme::signal::SIDECHAIN
+            theme::meter::SIDECHAIN
         } else {
             tint
         };
@@ -520,14 +520,7 @@ pub(in crate::ui) fn paint_dynamics_overlay(
     let text_size = theme::TEXT_XS;
     let top = px(plot.top() + 3.);
     if let Some(drag) = drag {
-        let summary = match kind {
-            NodeKind::Compressor | NodeKind::Gate | NodeKind::Expander => {
-                format!("{:.1} dB · {:.1}:1", drag.primary, drag.secondary)
-            }
-            NodeKind::Limiter => format!("{:.1} dB", drag.primary),
-            NodeKind::Ducker => format!("{:.1} dB · -{:.1} dB", drag.primary, drag.secondary),
-            _ => String::new(),
-        };
+        let summary = dynamics_drag_summary(kind, drag);
         if !summary.is_empty() {
             labels.paint_text(
                 &summary,
@@ -541,7 +534,7 @@ pub(in crate::ui) fn paint_dynamics_overlay(
         }
     }
     if let Some(obs) = active_obs {
-        let gr_text = format!("GR -{:.1} dB", obs.reduction_db.max(0.));
+        let gr_text = gr_readout_text(obs.reduction_db);
         labels.paint_text(
             &gr_text,
             point(px(plot.left()), top),
@@ -552,6 +545,21 @@ pub(in crate::ui) fn paint_dynamics_overlay(
             cx,
         );
     }
+}
+
+fn dynamics_drag_summary(kind: NodeKind, drag: DynamicsDrag) -> String {
+    match kind {
+        NodeKind::Compressor | NodeKind::Gate | NodeKind::Expander => {
+            format!("{:.1} dB · {:.1}:1", drag.primary, drag.secondary)
+        }
+        NodeKind::Limiter => format!("{:.1} dB", drag.primary),
+        NodeKind::Ducker => format!("{:.1} dB · \u{2212}{:.1} dB", drag.primary, drag.secondary),
+        _ => String::new(),
+    }
+}
+
+fn gr_readout_text(reduction_db: f32) -> String {
+    format!("GR \u{2212}{:.1} dB", reduction_db.max(0.))
 }
 
 /// Rising sidechain levels switch the main gain from unity to the fixed
@@ -889,5 +897,26 @@ mod ducker_tests {
             };
             assert!(ducker_step(&flat).iter().all(|point| point.1 == 0.));
         }
+    }
+
+    #[test]
+    fn dynamics_and_gr_readouts_use_unicode_minus() {
+        use super::{DynamicsDrag, dynamics_drag_summary, gr_readout_text};
+        use gpui_kit::{point, px};
+        use moiren_core::graph::{LogicalGraph, NodeKind};
+
+        let mut graph = LogicalGraph::new();
+        let node = graph.create_node(NodeKind::Ducker, 2).unwrap();
+        let drag = DynamicsDrag {
+            node,
+            primary: -24.,
+            secondary: 12.,
+            last_pos: point(px(0.), px(0.)),
+        };
+        assert_eq!(
+            dynamics_drag_summary(NodeKind::Ducker, drag),
+            "-24.0 dB · \u{2212}12.0 dB"
+        );
+        assert_eq!(gr_readout_text(6.5), "GR \u{2212}6.5 dB");
     }
 }

@@ -246,8 +246,13 @@ pub(crate) fn empty_state(
                 )
                 .gpui_test_observe(),
         )
-        .children(title.map(|title| div().text_role(theme::TextRole::Heading).child(title)))
-        .child(label(hint))
+        .children(title.map(|title| {
+            div()
+                .text_role(theme::TextRole::Heading)
+                .text_center()
+                .child(title)
+        }))
+        .child(label(hint).text_center())
         .gpui_test_observe()
 }
 

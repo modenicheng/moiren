@@ -1043,14 +1043,18 @@ pub(crate) fn commit_send_gain(
 }
 
 impl StudioShell {
-    /// Whether any inline numeric editor is open — editing or refused.
+    /// Whether any inline editor is open — numeric (editing or refused) or
+    /// inline rename.
     pub(crate) fn inline_editor_open(&self, cx: &App) -> bool {
+        let inspector = self.inspector.read(cx);
         self.mixer.presentation.editing_send.is_some()
             || self.mixer.presentation.editing_value.is_some()
             || self.mixer.presentation.editing_balance.is_some()
             || self.mixer.presentation.editing_node_gain.is_some()
             || self.mixer.presentation.editing_node_pan.is_some()
-            || self.inspector.read(cx).dials.editing.is_some()
+            || inspector.dials.editing.is_some()
+            || inspector.node_name_editing.is_some()
+            || inspector.media_playlist_editing.is_some()
     }
 
     /// Closes every open inline numeric editor without committing — the
@@ -1071,9 +1075,14 @@ impl StudioShell {
         }
         presentation.refused_entry = None;
         let inspector_open = self.inspector.update(cx, |inspector, _| {
-            let open = inspector.dials.editing.take().is_some();
+            let dial = inspector.dials.editing.take().is_some();
             inspector.dials.refused = None;
-            open
+            let node_name = inspector.node_name_editing.take().is_some();
+            let playlist_name = inspector.media_playlist_editing.take().is_some();
+            if playlist_name {
+                inspector.media_playlist_name_invalid = false;
+            }
+            dial || node_name || playlist_name
         });
         open || inspector_open
     }

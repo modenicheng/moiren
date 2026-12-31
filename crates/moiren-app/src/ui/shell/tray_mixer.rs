@@ -671,12 +671,31 @@ impl HotSurface for FlyoutMeters {
         };
         flyout.update(cx, |flyout, cx| {
             for (id, bounds, mask) in frame.iter() {
-                let (levels, clips) = {
+                let (channels, levels, clips) = {
                     let state = flyout.state.read(cx);
-                    (state.node_meters.levels(id), state.node_meters.clips(id))
+                    let channels = state
+                        .snapshot
+                        .graph
+                        .graph
+                        .get_node(id)
+                        .ok()
+                        .map_or(2, |node| node.strip_channels());
+                    let raw_levels = state.node_meters.channel_levels(id);
+                    let raw_clips = state.node_meters.channel_clips(id);
+                    (
+                        channels,
+                        [
+                            raw_levels.and_then(|levels| levels.first().copied()),
+                            raw_levels.and_then(|levels| levels.get(1).copied()),
+                        ],
+                        [
+                            raw_clips.first().copied().unwrap_or(false),
+                            raw_clips.get(1).copied().unwrap_or(false),
+                        ],
+                    )
                 };
                 window.with_content_mask(Some(mask), |window| {
-                    paint_flyout_meter(bounds, levels, clips, window);
+                    paint_flyout_meter(bounds, channels, levels, clips, window);
                 });
                 self.painted_tracks.set(self.painted_tracks.get() + 1);
             }
@@ -684,26 +703,41 @@ impl HotSurface for FlyoutMeters {
     }
 }
 
-/// Two slim bars with a clip lamp above each — the flyout's meter
-/// footprint, painting the same `meter_spans` segmentation as every other
-/// surface (design 17 D1) under the main mixer's clip convention: the lamp
-/// sits at the loud end of the track and lights while a clip latches;
-/// clicking the strip resets it.
+/// How many meter bars the flyout draws for a strip: one for mono nodes,
+/// two otherwise.
+fn flyout_meter_count(channels: usize) -> usize {
+    channels.clamp(1, 2)
+}
+
+/// Computes the bounds for channel `channel` inside `bounds`, centered when a
+/// mono strip shows a single bar.
+fn flyout_meter_track(bounds: Bounds<Pixels>, channel: usize, count: usize) -> Bounds<Pixels> {
+    let total_w = count as f32 * METER_BAR_WIDTH + count.saturating_sub(1) as f32 * METER_BAR_GAP;
+    let start_x = bounds.left() + (bounds.size.width - px(total_w)) * 0.5;
+    let left = start_x + px(channel as f32 * (METER_BAR_WIDTH + METER_BAR_GAP));
+    Bounds::new(
+        point(left, bounds.top()),
+        size(px(METER_BAR_WIDTH), bounds.size.height),
+    )
+}
+
+/// One slim bar for mono strips or two for stereo, with a clip lamp above
+/// each — the flyout's meter footprint, painting the same `meter_spans`
+/// segmentation as every other surface (design 17 D1) under the main mixer's
+/// clip convention: the lamp sits at the loud end of the track and lights
+/// while a clip latches; clicking the strip resets it.
 fn paint_flyout_meter(
     bounds: Bounds<Pixels>,
-    levels: Option<[DisplayLevel; 2]>,
+    channels: usize,
+    levels: [Option<DisplayLevel>; 2],
     clips: [bool; 2],
     window: &mut Window,
 ) {
-    let bar_width = px(METER_BAR_WIDTH);
-    for (channel, clip) in clips.iter().enumerate() {
-        let left = bounds.left() + px(channel as f32 * (METER_BAR_WIDTH + METER_BAR_GAP));
-        let track = Bounds::new(
-            point(left, bounds.top()),
-            size(bar_width, bounds.size.height),
-        );
-        match levels.as_ref().and_then(|levels| levels.get(channel)) {
-            Some(level) => paint_meter_fill(track, *level, theme::border::DEFAULT, window),
+    let count = flyout_meter_count(channels);
+    for (channel, clip) in clips.iter().take(count).enumerate() {
+        let track = flyout_meter_track(bounds, channel, count);
+        match levels.get(channel).copied().flatten() {
+            Some(level) => paint_meter_fill(track, level, theme::border::DEFAULT, window),
             None => window.paint_quad(fill(track, theme::border::DEFAULT)),
         }
         paint_clip_lamp(track, Axis::Vertical, *clip, window);

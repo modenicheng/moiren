@@ -101,6 +101,10 @@
 
 ## 未核旧账
 
+- **2026-12-27 UI / 架构审计残余（核心项已随 #319–#325、#333–#334 与 Batch 4C 合入；仅余以下待拍板或独立单）**：
+  - 交互 / 功能待拍板：`Q8`（Mixer Inputs 形态，现为单输入行，若需折叠 / 多行列表另立交互任务）；`Q9`（Matrix Filter / Search / Summary / Note）；`Q13`（画布故障 banner 与拖放 hint 自绘迁托管层，涉及悬停状态机）；`Q18`（状态栏项升格为可聚焦键盘操作控件）；`Q19`（状态面板 Escape 关闭行为）。
+  - 令牌与主题收尾：`P3-4` 迁移 C（旧平铺令牌别名保留 ≥1 发布周期后删除）与浅色主题运行时 `Palette` 设计稿。
+  - 验证工具与未实机核验：`U6`（是否增补 `940×600` 内置 `ui_capture` 场景）；`940×600` / `1024×720` 推子轨高实测、干净 VM 上内嵌 Cascadia Mono 渲染与 DirectWrite 600 实例抽测、设备检查器底部三按钮折行复核。
 - **12-13 审计 D10 后续（未做，见[12-13 审计](audit/2026-12-13/README.md)）**：
   启动策略从后端配置中迁出；自动保存是否常驻「已保存」指示；快捷键页（全局快捷键已随 #315 落地，仅余 Settings 快捷键查看/配置页）。
 - **2026-12-21 审计残余（82/90 已随 #302–#308 合并，原目录已于 2026-12-30 清理并留存于 git 历史）**：`05-k3`（compressor/gate/limiter `process_linked` 骨架去重，原对账误标已修）；`X12`（`ExecutionPlan::prepare_compiled_inner` 仍查活体 processor）；`X13`（VAD / virtual boundary `Drop` 缺少 join deadline）；`08-3` 残余（`AppSnapshot.professional_observations` 平台类型仍直通 UI）；`06-8`（ASIO detach 忙等）；`07-9`（VAD 10 ms 轮询）。

@@ -40,6 +40,7 @@ tools/audio-hack-lab/*.log
 .zcode/
 .superpowers/
 .claude/settings.local.json
+.ruff_cache/
 
 # Personal/local development notes (machines, preferences, local quirks).
 # Tracked template: docs/development/local.example.md

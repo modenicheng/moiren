@@ -619,6 +619,11 @@ fn input_row_chips(
                 .map(crate::ui::presentation::display_label)
                 .unwrap_or_else(|| t!("Unknown").into_owned());
             let tip = input_tag_tip(side_mark, tip);
+            let tone = if sidechain {
+                theme::chip::SELECTED
+            } else {
+                theme::chip::NEUTRAL
+            };
             let this = this.clone();
             div()
                 .id(SharedString::from(format!(
@@ -628,19 +633,16 @@ fn input_row_chips(
                 .flex_none()
                 .flex()
                 .h(px(14.))
+                .rounded(px(theme::radius::XS))
+                .bg(tone.bg)
+                .text_color(tone.fg)
                 .cursor_pointer()
                 .hover(|style| {
                     style
                         .text_color(theme::fg::PRIMARY)
                         .bg(theme::surface::HOVER)
                 })
-                .child(
-                    RoutingTag::new(side_mark.term().unwrap_or_default()).tone(if sidechain {
-                        theme::chip::SELECTED
-                    } else {
-                        theme::chip::NEUTRAL
-                    }),
-                )
+                .child(RoutingTag::new(side_mark.term().unwrap_or_default()).inherit_colors())
                 .tooltip(move |window, cx| {
                     component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
