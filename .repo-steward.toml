@@ -12,7 +12,7 @@
 # Generated/vendor content that stewards never need to review:
 # vendored third-party code, parallel-session worktrees, cargo build
 # outputs, and scratch directories (all also covered by .gitignore).
-ignore_paths = ["vendor/**", ".worktrees/**", "target/**", ".tmp/**"]
+ignore_paths = ["vendor/**", ".worktrees/**", "target/**", "target-*/**", ".tmp/**", ".ruff_cache/**", "docs/development/local/**"]
 
 [docs."README.md"]
 sources = ["Cargo.toml", "crates/*/Cargo.toml", "crates/*/*/Cargo.toml"]
@@ -49,3 +49,63 @@ concerns = ["用户可见行为与入口", "服务投影", "运行与验证命�
 [docs."docs/development/crates/moiren-plugins.md"]
 sources = ["crates/moiren-plugins/src/**"]
 concerns = ["模块图", "依赖五件套", "scanner bin"]
+
+[docs."docs/designs/README.md"]
+sources = ["docs/designs/**"]
+concerns = ["设计文档编号与状态索引"]
+
+[docs."docs/development/app-ui.md"]
+sources = ["crates/moiren-app/src/ui/**", "crates/app/moiren-service/src/**"]
+concerns = ["桌面壳架构", "状态投影与渲染约束"]
+
+[docs."crates/moiren-engine/README.md"]
+sources = ["crates/moiren-engine/src/**", "crates/moiren-engine/Cargo.toml"]
+concerns = ["引擎能力边界", "DSP 与编译接口"]
+
+[docs."crates/moiren-windows-audio/README.md"]
+sources = ["crates/moiren-windows-audio/src/**", "crates/moiren-windows-audio/Cargo.toml"]
+concerns = ["WASAPI/ASIO 后端契约", "VAD 传输与探针"]
+
+[docs."docs/development/crates/moiren-app-model.md"]
+sources = ["crates/app/moiren-app-model/src/**", "crates/app/moiren-app-model/Cargo.toml"]
+concerns = ["纯值域模型", "服务/文档/UI 共享契约"]
+
+[docs."docs/development/crates/moiren-project.md"]
+sources = ["crates/app/moiren-project/src/**", "crates/app/moiren-project/Cargo.toml"]
+concerns = ["项目与偏好文档格式", "存储与日志路径约定"]
+
+[docs."docs/development/crates/moiren-media.md"]
+sources = ["crates/audio/moiren-media/src/**", "crates/audio/moiren-media/Cargo.toml"]
+concerns = ["媒体探测/解码/重采样管线", "播放会话契约"]
+
+[docs."docs/development/crates/moiren-recorder.md"]
+sources = ["crates/audio/moiren-recorder/src/**", "crates/audio/moiren-recorder/Cargo.toml"]
+concerns = ["录制格式 sink", "worker session 与入口契约"]
+
+[docs."docs/development/crates/moiren-audio-clock.md"]
+sources = ["crates/audio/moiren-audio-clock/src/**", "crates/audio/moiren-audio-clock/Cargo.toml"]
+concerns = ["时钟桥与伺服", "SRC 与延迟遥测"]
+
+[docs."docs/development/crates/moiren-vad-protocol.md"]
+sources = ["crates/audio/moiren-vad-protocol/src/**", "crates/audio/moiren-vad-protocol/Cargo.toml"]
+concerns = ["VAD 驱动 ABI v2 契约", "PCM 槽位与引擎桥"]
+
+[docs."docs/development/crates/moiren-i18n.md"]
+sources = ["crates/foundation/moiren-i18n/src/**", "crates/foundation/moiren-i18n/locales/**", "crates/foundation/moiren-i18n/Cargo.toml"]
+concerns = ["locale 目录", "t! 入口与守卫约定"]
+
+[docs."docs/development/crates/moiren-threads.md"]
+sources = ["crates/foundation/moiren-threads/src/**", "crates/foundation/moiren-threads/Cargo.toml"]
+concerns = ["进程级线程登记表", "ThreadGuard 与 ThreadClass"]
+
+[docs."docs/development/crates/moiren-plugin-host.md"]
+sources = ["crates/desktop/moiren-plugin-host/src/**", "crates/desktop/moiren-plugin-host/Cargo.toml"]
+concerns = ["原生插件 UI 宿主", "Win32 STA 线程生命周期"]
+
+[docs."docs/development/crates/moiren-windows-sessions.md"]
+sources = ["crates/moiren-windows-sessions/src/**", "crates/moiren-windows-sessions/Cargo.toml"]
+concerns = ["会话混音器行模型", "图标与无锁应用 meter 读数"]
+
+[docs."docs/development/crates/moiren-service.md"]
+sources = ["crates/app/moiren-service/src/**", "crates/app/moiren-service/Cargo.toml"]
+concerns = ["候选图与托管运行", "快照投影与扫描任务"]
