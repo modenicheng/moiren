@@ -165,17 +165,31 @@ pub(super) fn spectrum_section(
                 .into_iter()
                 .filter_map(|size| {
                     let choice = SpectrumSettings::for_fft_size(size)?;
+                    let selected = settings.fft_size == size;
+                    let this = this.clone();
                     Some(
                         controls::button(format!("spectrum-size-{size}"), size.to_string())
                             .size(ControlSize::Xs)
-                            .choice(settings.fft_size == size)
-                            .on_click(controls::edit(
-                                this.clone(),
-                                crate::service::GraphEdit::SetBuiltin {
-                                    node,
-                                    state: crate::service::BuiltinState::SpectrumAnalyzer(choice),
-                                },
-                            )),
+                            .choice(selected)
+                            .on_click(move |_, _, cx| {
+                                if selected {
+                                    return;
+                                }
+                                this.update(cx, |shell, cx| {
+                                    shell.state.update(cx, |state, _| {
+                                        state.dispatch(AppRequest::EditGraph(
+                                            crate::service::GraphEdit::SetBuiltin {
+                                                node,
+                                                state:
+                                                    crate::service::BuiltinState::SpectrumAnalyzer(
+                                                        choice,
+                                                    ),
+                                            },
+                                        ));
+                                    });
+                                    cx.notify();
+                                });
+                            }),
                     )
                 }),
         );

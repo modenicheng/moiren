@@ -121,6 +121,66 @@ pub(super) fn builtin_controls(
     view.into_any_element()
 }
 
+fn edit_if_some(
+    this: Entity<StudioShell>,
+    next: Option<GraphEdit>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
+    move |_, _, cx| {
+        let Some(edit) = next.clone() else {
+            return;
+        };
+        this.update(cx, |shell, cx| {
+            shell
+                .state
+                .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+            cx.notify();
+        });
+    }
+}
+
+fn channel_map_swap_edit(
+    node: moiren_core::graph::NodeId,
+    settings: &ChannelMapperSettings,
+) -> Option<GraphEdit> {
+    if settings.matrix.is_empty() && settings.mapping == [1, 0] {
+        return None;
+    }
+    Some(GraphEdit::SetBuiltin {
+        node,
+        state: crate::service::BuiltinState::ChannelMapper(ChannelMapperSettings {
+            mapping: vec![1, 0],
+            matrix: Vec::new(),
+        }),
+    })
+}
+
+fn channel_map_identity_edit(
+    node: moiren_core::graph::NodeId,
+    settings: &ChannelMapperSettings,
+) -> Option<GraphEdit> {
+    if settings.mapping.is_empty() && settings.matrix.is_empty() {
+        return None;
+    }
+    Some(GraphEdit::SetBuiltin {
+        node,
+        state: crate::service::BuiltinState::ChannelMapper(ChannelMapperSettings::default()),
+    })
+}
+
+fn meter_window_edit(
+    node: moiren_core::graph::NodeId,
+    settings: &MeterSettings,
+    window_frames: usize,
+) -> Option<GraphEdit> {
+    if settings.window_frames == window_frames {
+        return None;
+    }
+    Some(GraphEdit::SetBuiltin {
+        node,
+        state: crate::service::BuiltinState::Meter(MeterSettings { window_frames }),
+    })
+}
+
 fn channel_mapper_controls(
     mut view: Stateful<Div>,
     id: moiren_core::graph::NodeId,
@@ -142,29 +202,19 @@ fn channel_mapper_controls(
     let input_channels = node.inputs().first().map_or(0, |port| port.channels());
     let output_channels = node.channels();
     if input_channels == 2 && output_channels == 2 {
-        view = view.child(button("channel-map-swap", t!("Swap L/R")).on_click(edit(
-            cx.entity(),
-            GraphEdit::SetBuiltin {
-                node: id,
-                state: crate::service::BuiltinState::ChannelMapper(ChannelMapperSettings {
-                    mapping: vec![1, 0],
-                    matrix: Vec::new(),
-                }),
-            },
-        )));
-    }
-    view =
-        view.child(
-            button("channel-map-identity", t!("Identity")).on_click(edit(
+        view = view.child(
+            button("channel-map-swap", t!("Swap L/R")).on_click(edit_if_some(
                 cx.entity(),
-                GraphEdit::SetBuiltin {
-                    node: id,
-                    state: crate::service::BuiltinState::ChannelMapper(
-                        ChannelMapperSettings::default(),
-                    ),
-                },
+                channel_map_swap_edit(id, settings),
             )),
         );
+    }
+    view = view.child(
+        button("channel-map-identity", t!("Identity")).on_click(edit_if_some(
+            cx.entity(),
+            channel_map_identity_edit(id, settings),
+        )),
+    );
     if input_channels <= MAX_MATRIX_EDITOR_CHANNELS && output_channels <= MAX_MATRIX_EDITOR_CHANNELS
     {
         let matrix = channel_mapper_matrix(settings, input_channels, output_channels);
@@ -221,7 +271,7 @@ fn channel_mapper_controls(
                                     format!("channel-map-matrix-out-{output}-in-{input}-up"),
                                     "+",
                                 )
-                                .on_click(edit(cx.entity(), up)),
+                                .on_click(edit_if_some(cx.entity(), up)),
                             )
                             .child(mono_readout(format!("{value:+.2}")))
                             .child(
@@ -229,7 +279,7 @@ fn channel_mapper_controls(
                                     format!("channel-map-matrix-out-{output}-in-{input}-down"),
                                     "−",
                                 )
-                                .on_click(edit(cx.entity(), down)),
+                                .on_click(edit_if_some(cx.entity(), down)),
                             ),
                     );
                 }
@@ -257,14 +307,9 @@ fn meter_controls(
             t!("%{frames} frames", frames = settings.window_frames).to_string(),
         ))
         .child(
-            button("meter-window", t!("Use 2048 frame window")).on_click(edit(
+            button("meter-window", t!("Use 2048 frame window")).on_click(edit_if_some(
                 cx.entity(),
-                GraphEdit::SetBuiltin {
-                    node: id,
-                    state: crate::service::BuiltinState::Meter(MeterSettings {
-                        window_frames: 2048,
-                    }),
-                },
+                meter_window_edit(id, settings, 2048),
             )),
         );
     view
@@ -294,16 +339,21 @@ fn matrix_cell_edit(
     output: usize,
     input: usize,
     delta: f64,
-) -> GraphEdit {
+) -> Option<GraphEdit> {
+    let prev = matrix[output][input];
+    let next = (prev + delta).clamp(-1., 1.);
+    if (next - prev).abs() <= f64::EPSILON {
+        return None;
+    }
     let mut matrix = matrix.to_vec();
-    matrix[output][input] = (matrix[output][input] + delta).clamp(-1., 1.);
-    GraphEdit::SetBuiltin {
+    matrix[output][input] = next;
+    Some(GraphEdit::SetBuiltin {
         node,
         state: crate::service::BuiltinState::ChannelMapper(ChannelMapperSettings {
             mapping: Vec::new(),
             matrix,
         }),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -507,5 +557,36 @@ mod tests {
             set(ducker_dials(id, true)),
             "Ducker advanced dial set"
         );
+    }
+
+    #[test]
+    fn repeated_builtin_choices_and_clamped_matrix_steps_skip_edits() {
+        use super::{
+            channel_map_identity_edit, channel_map_swap_edit, matrix_cell_edit, meter_window_edit,
+        };
+        use moiren_engine::{meter::MeterSettings, processor::ChannelMapperSettings};
+
+        let id = test_id();
+        let identity = ChannelMapperSettings::default();
+        assert!(channel_map_identity_edit(id, &identity).is_none());
+        assert!(channel_map_swap_edit(id, &identity).is_some());
+
+        let swap = ChannelMapperSettings {
+            mapping: vec![1, 0],
+            matrix: Vec::new(),
+        };
+        assert!(channel_map_swap_edit(id, &swap).is_none());
+        assert!(channel_map_identity_edit(id, &swap).is_some());
+
+        let meter = MeterSettings {
+            window_frames: 2048,
+        };
+        assert!(meter_window_edit(id, &meter, 2048).is_none());
+        assert!(meter_window_edit(id, &meter, 1024).is_some());
+
+        let matrix = vec![vec![1.0, -1.0]];
+        assert!(matrix_cell_edit(id, &matrix, 0, 0, 0.25).is_none());
+        assert!(matrix_cell_edit(id, &matrix, 0, 1, -0.25).is_none());
+        assert!(matrix_cell_edit(id, &matrix, 0, 0, -0.25).is_some());
     }
 }

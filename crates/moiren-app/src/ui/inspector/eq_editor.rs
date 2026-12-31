@@ -770,45 +770,49 @@ fn plot(
                     let this = this.clone();
                     move |event, window, cx| {
                         this.update(cx, |shell, cx| {
-                            let drag = shell.inspector.update(cx, |inspector, _| {
-                                inspector.dials.eq_hover = Some((node, event.position));
-                                inspector.dials.eq_drag
-                            });
-                            if event.pressed_button != Some(MouseButton::Left) {
-                                return;
-                            }
-                            let Some(mut drag) = drag else {
-                                return;
-                            };
-                            if drag.node != node {
-                                return;
-                            }
                             let area = plot_area(move_bounds.get());
-                            let delta = event.position - drag.last_pos;
-                            let sensitivity = if event.modifiers.shift { 0.2 } else { 1. };
-                            let fraction =
-                                |value: Pixels, span: Pixels| f64::from(value / span) * sensitivity;
-                            drag.last_pos = event.position;
-                            drag.frequency_hz = frequency(
-                                log_x(drag.frequency_hz) + fraction(delta.x, area.size.width),
-                            );
-                            let gain_db = drag.gain_adjustable.then(|| {
-                                drag.gain_db = (drag.gain_db
-                                    - 2. * span_db * fraction(delta.y, area.size.height))
-                                .clamp(-DB_SPAN, DB_SPAN);
-                                drag.gain_db
-                            });
-                            shell
-                                .inspector
-                                .update(cx, |inspector, _| inspector.dials.eq_drag = Some(drag));
-                            shell.state.update(cx, |state, _| {
-                                state.dispatch(AppRequest::EditGraph(GraphEdit::SetEqPoint {
+                            let edit = shell.inspector.update(cx, |inspector, _| {
+                                inspector.dials.eq_hover = Some((node, event.position));
+                                if event.pressed_button != Some(MouseButton::Left) {
+                                    return None;
+                                }
+                                let mut drag = inspector.dials.eq_drag?;
+                                if drag.node != node {
+                                    return None;
+                                }
+                                let delta = event.position - drag.last_pos;
+                                let sensitivity = if event.modifiers.shift { 0.2 } else { 1. };
+                                let fraction = |value: Pixels, span: Pixels| {
+                                    f64::from(value / span) * sensitivity
+                                };
+                                let prev_freq = drag.frequency_hz;
+                                let prev_gain = drag.gain_db;
+                                drag.last_pos = event.position;
+                                drag.frequency_hz = frequency(
+                                    log_x(drag.frequency_hz) + fraction(delta.x, area.size.width),
+                                );
+                                let gain_db = drag.gain_adjustable.then(|| {
+                                    drag.gain_db = (drag.gain_db
+                                        - 2. * span_db * fraction(delta.y, area.size.height))
+                                    .clamp(-DB_SPAN, DB_SPAN);
+                                    drag.gain_db
+                                });
+                                inspector.dials.eq_drag = Some(drag);
+                                let freq_changed = (drag.frequency_hz - prev_freq).abs() > 1e-6;
+                                let gain_changed =
+                                    gain_db.is_some_and(|g| (g - prev_gain).abs() > 1e-6);
+                                (freq_changed || gain_changed).then_some(GraphEdit::SetEqPoint {
                                     node,
                                     band: drag.band,
                                     frequency_hz: drag.frequency_hz,
                                     gain_db,
-                                }))
+                                })
                             });
+                            if let Some(edit) = edit {
+                                shell.state.update(cx, |state, _| {
+                                    state.dispatch(AppRequest::EditGraph(edit))
+                                });
+                            }
                         });
                         window.refresh();
                     }

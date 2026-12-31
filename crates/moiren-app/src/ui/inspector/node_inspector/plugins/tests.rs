@@ -80,3 +80,71 @@ fn plugin_picker_adapts_unwired_nodes_and_spares_wired_routes() {
         matches!(plugin_bind_edit(&wired, node, &key), Some(GraphEdit::BindPlugin { node: target, adapt_channels: None, .. }) if target == node)
     );
 }
+
+#[test]
+fn preset_rebind_skips_matching_factory_state_and_allows_discarding_saved_state() {
+    use super::preset_rebind_edit;
+    use crate::service::PluginAssignment;
+
+    let mut context = ServiceContext::default();
+    context
+        .graph
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Plugin,
+            channels: 2,
+        })
+        .unwrap();
+    let node = context
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .find(|n| n.kind() == NodeKind::Plugin)
+        .unwrap()
+        .id();
+    let id = "CLAP|org.moiren.test|test.clap";
+    context
+        .graph
+        .edit(GraphEdit::BindPlugin {
+            node,
+            assignment: Some(PluginAssignment {
+                id: id.into(),
+                preset: None,
+                preset_program: Some(2),
+            }),
+            adapt_channels: None,
+        })
+        .unwrap();
+    let factory = crate::service::snapshot(&context);
+    assert_eq!(preset_rebind_edit(&factory, node, id, Some(2)), None);
+    assert!(matches!(
+        preset_rebind_edit(&factory, node, id, None),
+        Some(GraphEdit::BindPlugin {
+            assignment: Some(PluginAssignment {
+                preset: None,
+                preset_program: None,
+                ..
+            }),
+            ..
+        })
+    ));
+
+    context
+        .graph
+        .edit(GraphEdit::BindPlugin {
+            node,
+            assignment: Some(PluginAssignment {
+                id: id.into(),
+                preset: Some(vec![1, 2, 3]),
+                preset_program: None,
+            }),
+            adapt_channels: None,
+        })
+        .unwrap();
+    let saved = crate::service::snapshot(&context);
+    assert!(
+        preset_rebind_edit(&saved, node, id, None).is_some(),
+        "picking Factory default while a saved state blob is present must still dispatch"
+    );
+}

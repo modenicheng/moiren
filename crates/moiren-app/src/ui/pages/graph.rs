@@ -83,6 +83,31 @@ pub(crate) struct GraphInteractionState {
     hand_tool: bool,
 }
 
+impl GraphInteractionState {
+    fn clear_editing_gestures(&mut self) -> bool {
+        let active = self.selection_drag.is_some()
+            || self.connection_drag.is_some()
+            || self.knob_drag.is_some()
+            || self.application.is_some()
+            || self.media.is_some()
+            || self.media_seek.is_some();
+        self.connection_drag = None;
+        self.selection_drag = None;
+        self.knob_drag = None;
+        self.application = None;
+        self.media = None;
+        self.media_seek = None;
+        active
+    }
+
+    fn clear_camera_gestures(&mut self) -> bool {
+        let active = self.pan_grab.is_some() || self.background_click.is_some();
+        self.pan_grab = None;
+        self.background_click = None;
+        active
+    }
+}
+
 /// The workspace selection (design 20 §4): the multi-selection set, its
 /// primary (last-clicked) member that drives the inspector, the optional
 /// selected port (always owned by `node`; `PortId` is unique across inputs
@@ -296,15 +321,9 @@ impl StudioShell {
     /// becomes a pan grab. Returns true when the hand tool consumed the event.
     fn begin_pointer_session(&mut self, window: &mut Window) -> bool {
         self.commit_node_drag();
-        self.graph_gestures.pan_grab = None;
-        self.graph_gestures.background_click = None;
-        self.graph_gestures.selection_drag = None;
-        self.graph_gestures.connection_drag = None;
         card_fader::cancel(self);
-        self.graph_gestures.knob_drag = None;
-        self.graph_gestures.application = None;
-        self.graph_gestures.media = None;
-        self.graph_gestures.media_seek = None;
+        self.graph_gestures.clear_camera_gestures();
+        self.graph_gestures.clear_editing_gestures();
         // A fresh pointer session folds the playlist menu too. The
         // occluding layer normally eats presses outside it first; this is
         // the belt for paths that bypass the layer.
@@ -338,10 +357,7 @@ impl StudioShell {
         // The camera-only gestures ride along on the Escape and lifecycle
         // paths: a hand-tool pan or a pending background click makes no
         // sense once the surface that owned the pointer is gone.
-        let camera_active = self.graph_gestures.pan_grab.is_some()
-            || self.graph_gestures.background_click.is_some();
-        self.graph_gestures.pan_grab = None;
-        self.graph_gestures.background_click = None;
+        let camera_active = self.graph_gestures.clear_camera_gestures();
         let inspector_drag_cancelled = self.inspector.update(cx, |inspector, _| {
             let eq = inspector.dials.eq_drag.take().is_some();
             let dynamics = inspector.dials.dynamics_drag.take().is_some();
@@ -386,20 +402,8 @@ impl StudioShell {
         // exactly as the per-frame writes used to (audit A-1).
         let committed = self.commit_node_drag();
         let sliders_cancelled = self.cancel_active_drags(cx);
-        let cancelled = committed
-            || sliders_cancelled
-            || self.graph_gestures.selection_drag.is_some()
-            || self.graph_gestures.connection_drag.is_some()
-            || self.graph_gestures.knob_drag.is_some()
-            || self.graph_gestures.application.is_some()
-            || self.graph_gestures.media.is_some()
-            || self.graph_gestures.media_seek.is_some();
-        self.graph_gestures.connection_drag = None;
-        self.graph_gestures.selection_drag = None;
-        self.graph_gestures.knob_drag = None;
-        self.graph_gestures.application = None;
-        self.graph_gestures.media = None;
-        self.graph_gestures.media_seek = None;
+        let editing_cancelled = self.graph_gestures.clear_editing_gestures();
+        let cancelled = committed || sliders_cancelled || editing_cancelled;
         if cancelled {
             self.sync_drag_demand();
         }

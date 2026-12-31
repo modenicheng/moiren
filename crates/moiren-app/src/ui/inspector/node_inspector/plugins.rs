@@ -384,19 +384,29 @@ fn preset_picker(
         (None, true) => t!("Saved state").into_owned(),
         (None, false) => t!("Factory default").into_owned(),
     };
-    let rebind = |preset_program| {
-        edit(
-            cx.entity(),
-            GraphEdit::BindPlugin {
-                node,
-                assignment: Some(PluginAssignment {
-                    id: assignment.id.clone(),
-                    preset: None,
+    let is_factory_default = assignment.preset.is_none() && assignment.preset_program.is_none();
+    let rebind = |preset_program: Option<u32>, skip_if_active: bool| {
+        let this = cx.entity();
+        let assigned_id = assignment.id.clone();
+        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+            if skip_if_active {
+                return;
+            }
+            this.update(cx, |shell, cx| {
+                let edit = preset_rebind_edit(
+                    &shell.state.read(cx).snapshot,
+                    node,
+                    &assigned_id,
                     preset_program,
-                }),
-                adapt_channels: None,
-            },
-        )
+                );
+                if let Some(edit) = edit {
+                    shell
+                        .state
+                        .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+                    cx.notify();
+                }
+            });
+        }
     };
     div()
         .id("plugin-presets")
@@ -414,25 +424,53 @@ fn preset_picker(
             view.child(
                 button("preset-default", t!("Factory default"))
                     .variant(ButtonVariant::Ghost)
-                    .choice(assignment.preset.is_none() && assignment.preset_program.is_none())
-                    .on_click(rebind(None)),
+                    .choice(is_factory_default)
+                    .on_click(rebind(None, is_factory_default)),
             )
             .children(presets.iter().enumerate().map(|(index, name)| {
                 let program = Some(index as u32);
+                let active = assignment.preset.is_none() && assignment.preset_program == program;
                 button(SharedString::from(format!("preset-{index}")), name.clone())
                     .variant(ButtonVariant::Ghost)
                     .choice(assignment.preset_program == program)
-                    .on_click(rebind(program))
+                    .on_click(rebind(program, active))
             }))
         })
         .when(assignment.preset.is_some(), |view| {
             view.child(
                 button("preset-discard-state", t!("Discard saved state"))
                     .variant(ButtonVariant::Ghost)
-                    .on_click(rebind(assignment.preset_program)),
+                    .on_click(rebind(assignment.preset_program, false)),
             )
         })
         .gpui_test_observe()
+}
+
+/// Builds a preset-selection edit unless the node's live assignment already
+/// holds the exact requested factory state (no saved state blob and matching
+/// program index).
+fn preset_rebind_edit(
+    snapshot: &AppSnapshot,
+    node: NodeId,
+    assigned_id: &str,
+    preset_program: Option<u32>,
+) -> Option<GraphEdit> {
+    let current = snapshot.graph.node(node)?.plugin.as_ref()?;
+    if current.id == assigned_id
+        && current.preset.is_none()
+        && current.preset_program == preset_program
+    {
+        return None;
+    }
+    Some(GraphEdit::BindPlugin {
+        node,
+        assignment: Some(PluginAssignment {
+            id: assigned_id.to_owned(),
+            preset: None,
+            preset_program,
+        }),
+        adapt_channels: None,
+    })
 }
 
 pub(crate) fn plugin_bind_edit(
