@@ -314,7 +314,7 @@ impl RenderOnce for ActionButton {
         .px(px(m.padding))
         .gap(px(m.gap))
         .font_family(t::FONT)
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::NORMAL)
         .text_size(px(m.font))
         .line_height(px(m.line_height))
         .when(self.full_width, |s| s.w_full().justify_center())
@@ -359,7 +359,7 @@ impl IconIntent {
             ),
             Self::Accent => Paint::new(
                 theme::accent::MUTED,
-                theme::accent::DEFAULT,
+                theme::fg::ON_ACCENT,
                 theme::border::DEFAULT,
             ),
             Self::Danger => Paint::new(

@@ -28,7 +28,7 @@ pub mod text;
 pub mod surface {
     use gpui_kit::{Hsla, hsla};
 
-    /// The canvas behind everything (`bg/canvas`, `bg/input`).
+    /// The canvas behind everything (`bg/canvas`).
     pub const CANVAS: Hsla = hsla(0.611111, 0.25, 0.047059, 1.0); // #090b0f
     /// Toolbars and panels (`bg/toolbar`, `bg/panel`).
     pub const PANEL: Hsla = hsla(0.6, 0.227273, 0.086275, 1.0); // #11151b
@@ -124,7 +124,7 @@ pub mod accent {
     /// `accent/primary`.
     pub const DEFAULT: Hsla = hsla(0.725333, 0.523013, 0.531373, 1.0); // #7549c6
     /// `accent/hover`.
-    pub const HOVER: Hsla = hsla(0.718667, 0.675676, 0.637255, 1.0); // #8b64e1
+    pub const HOVER: Hsla = hsla(0.719638, 0.629268, 0.598039, 1.0); // #8158d9
     /// `accent/pressed`.
     pub const PRESSED: Hsla = hsla(0.735632, 0.537037, 0.423529, 1.0); // #6232a6
     /// `accent/muted`.
@@ -805,7 +805,7 @@ pub fn apply_component_tokens(cx: &mut gpui_kit::App) {
         c.primary_hover = accent::HOVER;
         c.primary_active = accent::PRESSED;
         c.primary_foreground = fg::ON_ACCENT;
-        c.ring = accent::DEFAULT;
+        c.ring = border::FOCUS;
         c.accent = accent::WASH;
         c.accent_foreground = fg::PRIMARY;
         c.danger = status::DANGER;
@@ -944,7 +944,7 @@ mod tests {
             (border::GRIP, 0x49525a),
             (border::FOCUS, 0xa985f0),
             (accent::DEFAULT, 0x7549c6),
-            (accent::HOVER, 0x8b64e1),
+            (accent::HOVER, 0x8158d9),
             (accent::PRESSED, 0x6232a6),
             (accent::MUTED, 0x35165f),
             (accent::INDICATOR, 0xf6f3ee),
@@ -1062,6 +1062,18 @@ mod tests {
                 "ON_ACCENT / accent::DEFAULT",
                 fg::ON_ACCENT,
                 accent::DEFAULT,
+                4.5,
+            ),
+            (
+                "ON_ACCENT / accent::HOVER",
+                fg::ON_ACCENT,
+                accent::HOVER,
+                4.5,
+            ),
+            (
+                "ON_ACCENT / accent::MUTED",
+                fg::ON_ACCENT,
+                accent::MUTED,
                 4.5,
             ),
             (
