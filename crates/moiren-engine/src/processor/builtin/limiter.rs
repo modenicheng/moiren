@@ -1,12 +1,12 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::MAX_CHANNELS;
 use super::dynamics::{
-    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, constant_ramp_values,
-    db_to_gain, float_specs, resolve_float, sanitize_sample_rate, smooth_coefficient, smooth_step,
-    validate_float_domains, validate_sidechain_io,
+    DynamicsPublishers, DynamicsSignals, LinkedScratch, PointDomain, PointPublisher, db_to_gain,
+    float_specs, process_linked_frames, resolve_float, sanitize_state, smooth_coefficient,
+    smooth_step, validate_float_domains, validate_sidechain_io,
 };
 use super::sidechain::{
-    SidechainConditioner, SidechainControls, SidechainFrame, SidechainParamIds, SidechainSettings,
+    SidechainConditioner, SidechainControls, SidechainParamIds, SidechainSettings,
     decode_sidechain_controls, linked_amplitude, resolve_sidechain_settings, sidechain_specs,
     validate_sidechain_schema,
 };
@@ -260,6 +260,9 @@ impl Limiter {
     /// and input-gain conversions and the release smoothing fraction are
     /// built once per frame — once per block when the ramps are at rest.
     fn envelope_gain(envelope: &mut LimiterEnvelope, peak: f64, block: &LimiterBlock) -> f64 {
+        if !envelope.gain.is_finite() {
+            envelope.gain = 1.0;
+        }
         let target = if peak > block.threshold {
             block.threshold / peak
         } else {
@@ -275,6 +278,7 @@ impl Limiter {
                 block.release_coefficient,
             )
         };
+        envelope.gain = sanitize_state(envelope.gain);
         envelope.gain
     }
 
@@ -314,112 +318,73 @@ impl Limiter {
         controls: SidechainControls,
         sample_rate: f64,
     ) {
-        let sample_rate = sanitize_sample_rate(sample_rate);
-        // The kernel learns its rate from the context every block (as before);
-        // stationary rates hit the conditioner's coefficient caches.
-        self.conditioner.set_sample_rate(sample_rate);
-        let mut point = self.signal.as_mut().and_then(DynamicsSignals::block);
-        let channels = io.channel_count();
-        // Audit 05-k1: when every core and sidechain ramp has completed, the
-        // per-frame samples are the bare ramp targets, so one block built
-        // from `constant_ramp_values` serves the whole frame loop. One active
-        // ramp keeps the per-frame construction below.
-        let hoisted = match (
-            constant_ramp_values(&ramps),
-            constant_ramp_values(&side_ramps),
-        ) {
-            (Some(values), Some(side)) => Some(LimiterBlock::per_frame(values, side, sample_rate)),
-            _ => None,
+        let envelopes = &mut self.envelopes;
+        let was_linked = &mut self.was_linked;
+        let scratch = LinkedScratch {
+            conditioner: &mut self.conditioner,
+            main_frame: &mut self.main_frame,
+            side_frame: &mut self.side_frame,
+            gains: &mut self.gains,
+            signal: &mut self.signal,
         };
-        for frame in 0..io.frames() {
-            // Complete detection before overwriting any linked channel.
-            for channel in 0..channels {
-                self.main_frame[channel] = io.read(channel, frame);
-            }
-            let feed_width = feed.as_ref().map_or(0, |feed| feed.channel_count());
-            if let Some(feed) = feed.as_ref() {
-                for channel in 0..feed_width {
-                    self.side_frame[channel] = feed.channel(channel)[frame].to_f64();
-                }
-            }
-            let block = match hoisted {
-                Some(block) => block,
-                None => {
-                    let values = ramps.map(|ramp| ramp.sample(frame));
-                    let side = side_ramps.map(|ramp| ramp.sample(frame));
-                    LimiterBlock::per_frame(values, side, sample_rate)
-                }
-            };
-            // Disjoint-field borrows: `sc` keeps the conditioner and its
-            // (possibly borrowed-back) detection slice alive, while the
-            // envelope, gain and flag updates below go through other fields.
-            let sc = self.conditioner.frame(
-                &self.main_frame[..channels],
-                (feed_width > 0).then(|| &self.side_frame[..feed_width]),
-                SidechainFrame {
-                    source: controls.source,
-                    audition: controls.audition,
-                    hpf_enabled: controls.hpf_enabled,
-                    hpf_freq_hz: block.hpf_hz,
-                    lpf_enabled: controls.lpf_enabled,
-                    lpf_freq_hz: block.lpf_hz,
-                },
-            );
-            let input_gain = block.input_gain;
-            if block.link >= 1.0 {
-                // Linked fast path (the link >= 1.0 clause of R-ak),
-                // numerically the pre-sidechain kernel: the gained amplitude
-                // maximum drives slot 0's envelope and its gain serves every
-                // channel.
-                let peak = (0..channels).fold(0.0_f64, |peak, channel| {
-                    peak.max(sc.samples[channel].abs() * input_gain)
-                });
-                let gain = Self::envelope_gain(&mut self.envelopes[0], peak, &block);
-                if let Some(point) = point.as_deref_mut() {
-                    point.observe(peak, gain, block.values[2], 0.);
-                }
-                self.gains[..channels].fill(gain);
-                self.was_linked = true;
-            } else {
-                // Leaving the linked path seeds every slot with slot 0's
-                // running state so the per-channel envelopes continue from it
-                // instead of restarting from silence (R-ae).
-                if self.was_linked {
-                    let seed = self.envelopes[0];
-                    self.envelopes.fill(seed);
-                }
-                self.was_linked = false;
-                // R-ak: the link blends in the linear amplitude domain after
-                // the input gain — each channel feeds its own envelope with
-                // its gained peak pulled toward the loudest channel's.
-                let peak_max = (0..channels).fold(0.0_f64, |peak, channel| {
-                    peak.max(sc.samples[channel].abs() * input_gain)
-                });
-                for channel in 0..channels {
-                    let peak = linked_amplitude(
-                        sc.samples[channel].abs() * input_gain,
-                        peak_max,
-                        block.link,
-                    );
-                    self.gains[channel] =
-                        Self::envelope_gain(&mut self.envelopes[channel], peak, &block);
+        process_linked_frames(
+            scratch,
+            io,
+            feed,
+            ramps,
+            side_ramps,
+            controls,
+            sample_rate,
+            LimiterBlock::per_frame,
+            |block| (block.hpf_hz, block.lpf_hz),
+            |block, samples, gains, mut point| {
+                let channels = gains.len();
+                let input_gain = block.input_gain;
+                if block.link >= 1.0 {
+                    // Linked fast path (the link >= 1.0 clause of R-ak),
+                    // numerically the pre-sidechain kernel: the gained
+                    // amplitude maximum drives slot 0's envelope and its gain
+                    // serves every channel.
+                    let peak = (0..channels).fold(0.0_f64, |peak, channel| {
+                        peak.max(samples[channel].abs() * input_gain)
+                    });
+                    let gain = Self::envelope_gain(&mut envelopes[0], peak, block);
                     if let Some(point) = point.as_deref_mut() {
-                        point.observe(peak, self.gains[channel], block.values[2], 0.);
+                        point.observe(peak, gain, block.values[2], 0.);
+                    }
+                    gains.fill(gain);
+                    *was_linked = true;
+                } else {
+                    // Leaving the linked path seeds every slot with slot 0's
+                    // running state so the per-channel envelopes continue from
+                    // it instead of restarting from silence (R-ae).
+                    if *was_linked {
+                        let seed = envelopes[0];
+                        envelopes.fill(seed);
+                    }
+                    *was_linked = false;
+                    // R-ak: the link blends in the linear amplitude domain
+                    // after the input gain — each channel feeds its own
+                    // envelope with its gained peak pulled toward the loudest
+                    // channel's.
+                    let peak_max = (0..channels).fold(0.0_f64, |peak, channel| {
+                        peak.max(samples[channel].abs() * input_gain)
+                    });
+                    for (channel, gain) in gains.iter_mut().enumerate() {
+                        let peak = linked_amplitude(
+                            samples[channel].abs() * input_gain,
+                            peak_max,
+                            block.link,
+                        );
+                        *gain = Self::envelope_gain(&mut envelopes[channel], peak, block);
+                        if let Some(point) = point.as_deref_mut() {
+                            point.observe(peak, *gain, block.values[2], 0.);
+                        }
                     }
                 }
-            }
-            for channel in 0..channels {
-                let out = self.main_frame[channel] * input_gain * self.gains[channel];
-                // Audition blends the conditioned detection signal in; the
-                // plain path must not add a single multiplication (R-af).
-                let out = if sc.audition_mix > 0.0 {
-                    (1.0 - sc.audition_mix) * out + sc.audition_mix * sc.samples[channel]
-                } else {
-                    out
-                };
-                io.write(channel, frame, S::from_f64(out));
-            }
-        }
+                Some(input_gain)
+            },
+        );
     }
 }
 

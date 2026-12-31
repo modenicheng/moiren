@@ -106,6 +106,26 @@ impl Pan {
         mono: bool,
         swap: bool,
     ) {
+        if let Some(position) = position.constant_value() {
+            let left_coeff = Self::coefficient(0, position);
+            let right_coeff = Self::coefficient(1, position);
+            for frame in 0..io.frames() {
+                let mut left = io.read(0, frame) * left_coeff;
+                let mut right = io.read(1, frame) * right_coeff;
+                if swap {
+                    std::mem::swap(&mut left, &mut right);
+                }
+                if mono {
+                    let value = left * 0.5 + right * 0.5;
+                    io.write(0, frame, S::from_f64(value));
+                    io.write(1, frame, S::from_f64(value));
+                } else {
+                    io.write(0, frame, S::from_f64(left));
+                    io.write(1, frame, S::from_f64(right));
+                }
+            }
+            return;
+        }
         for frame in 0..io.frames() {
             let (left, right) = Self::stereo(
                 io.read(0, frame),

@@ -1,6 +1,9 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::MAX_CHANNELS;
-use super::dynamics::resolve_float;
+use super::dynamics::{
+    constant_ramp_values, resolve_float, sanitize_sample, sanitize_sample_rate, sanitize_state,
+    validate_float_domains,
+};
 use crate::{
     buffer::{FrameIo, PreparedIo, ProcessIo},
     control::{FloatRamp, ParamDomain, ParamSpec, ProcessParameters},
@@ -176,8 +179,32 @@ impl Delay {
         }
     }
 
+    fn delay_frames(&self, delay_ms: f64, sample_rate: f64) -> usize {
+        if !delay_ms.is_finite() {
+            return 0;
+        }
+        ((delay_ms.max(0.0) * sample_rate / 1_000.0).round() as usize).min(self.capacity - 1)
+    }
+
+    fn sanitize_feedback(value: f64) -> f64 {
+        if value.is_finite() {
+            value.clamp(-0.999, 0.999)
+        } else {
+            0.0
+        }
+    }
+
+    fn sanitize_mix(value: f64) -> f64 {
+        if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
     fn sample_index(&self, channel: usize, delay_frames: usize) -> usize {
-        let read = (self.write + self.capacity - (delay_frames % self.capacity)) % self.capacity;
+        let clamped = delay_frames.min(self.capacity - 1);
+        let read = (self.write + self.capacity - clamped) % self.capacity;
         channel * self.capacity + read
     }
 
@@ -194,25 +221,35 @@ impl Delay {
         mix: FloatRamp,
         sample_rate: f64,
     ) {
+        let sample_rate = sanitize_sample_rate(sample_rate);
+        let hoisted = constant_ramp_values(&[delay, feedback, mix]).map(|[delay_ms, fb, m]| {
+            (
+                self.delay_frames(delay_ms, sample_rate),
+                Self::sanitize_feedback(fb),
+                Self::sanitize_mix(m),
+            )
+        });
         for frame in 0..io.frames() {
-            let delay_frames =
-                (delay.sample(frame).max(0.0) * sample_rate / 1_000.0).round() as usize;
-            let feedback = feedback.sample(frame).clamp(-0.999, 0.999);
-            let mix = mix.sample(frame).clamp(0.0, 1.0);
+            let (delay_frames, feedback, mix) = match hoisted {
+                Some(values) => values,
+                None => (
+                    self.delay_frames(delay.sample(frame), sample_rate),
+                    Self::sanitize_feedback(feedback.sample(frame)),
+                    Self::sanitize_mix(mix.sample(frame)),
+                ),
+            };
             for channel in 0..self.channels {
-                let input_sample = io.read(channel, frame);
+                let input_sample = sanitize_sample(io.read(channel, frame));
                 let index = self.sample_index(channel, delay_frames);
                 let delayed = if delay_frames == 0 {
                     input_sample
                 } else {
-                    self.ring[index]
+                    sanitize_state(self.ring[index])
                 };
-                self.ring[self.write_index(channel)] = input_sample + delayed * feedback;
-                io.write(
-                    channel,
-                    frame,
-                    S::from_f64(input_sample * (1.0 - mix) + delayed * mix),
-                );
+                self.ring[self.write_index(channel)] =
+                    sanitize_state(input_sample + delayed * feedback);
+                let out = sanitize_sample(input_sample * (1.0 - mix) + delayed * mix);
+                io.write(channel, frame, S::from_f64(out));
             }
             self.write = (self.write + 1) % self.capacity;
         }
@@ -238,7 +275,10 @@ impl<S: ProcessingSample> RtProcessor<S> for Delay {
                 .float(parameter)
                 .ok_or(ProcessorError::MissingParameter)?;
         }
-        Ok(())
+        validate_float_domains(
+            &params,
+            &[(0.0, Self::MAX_DELAY_MS), (-0.999, 0.999), (0.0, 1.0)],
+        )
     }
 
     fn process(

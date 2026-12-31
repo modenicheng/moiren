@@ -395,7 +395,11 @@ impl Ducker {
                         point.observe(level, reduction, 0., 0.);
                     }
                     self.reduction_db = self.reduction_db.max(reduction);
-                    gain = db_to_gain(-reduction);
+                    gain = if reduction == 0.0 {
+                        1.0
+                    } else {
+                        db_to_gain(-reduction)
+                    };
                 }
                 let mut out = io.read(channel, frame) * gain;
                 if sc.audition_mix > 0.0 {

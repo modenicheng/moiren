@@ -31,6 +31,14 @@ impl Gain {
         io: &mut Io,
         level: FloatRamp,
     ) {
+        if let Some(gain) = level.constant_value() {
+            for frame in 0..io.frames() {
+                for channel in 0..io.channel_count() {
+                    io.write(channel, frame, S::from_f64(io.read(channel, frame) * gain));
+                }
+            }
+            return;
+        }
         for frame in 0..io.frames() {
             let gain = level.sample(frame);
             for channel in 0..io.channel_count() {
