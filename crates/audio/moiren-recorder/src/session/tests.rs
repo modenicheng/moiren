@@ -552,3 +552,46 @@ fn rebind_install_preserves_pause_requested_in_both_directions() {
         .pause();
     assert!(installed2.is_paused());
 }
+
+#[test]
+fn rebind_source_ignores_pending_reader_during_stop_and_settle() {
+    let (tx, incoming) = mpsc::channel();
+    let shared = Arc::new(Shared {
+        stop: AtomicBool::new(true),
+        pause_requested: AtomicBool::new(false),
+        current_pause: Mutex::new(None),
+        status: Mutex::new(RecordingStatus {
+            state: RecordingState::Stopping,
+            paused: false,
+            written_frames: 0,
+            stats: RecorderStats {
+                accepted_frames: 0,
+                read_frames: 0,
+                dropped_frames: 0,
+                state: RecorderState::Stopped,
+            },
+            error: None,
+        }),
+    });
+    let (mut rec, pending) = recorder(1, settings(16)).unwrap();
+    pending.stop();
+    observe::<f32>(&mut rec, &[&[1.0, 2.0]]);
+    assert_eq!(pending.state(), RecorderState::Stopped);
+    tx.send(pending).unwrap();
+
+    let mut source = RebindSource {
+        current: None,
+        incoming,
+        closed: Arc::new(AtomicBool::new(false)),
+        shared,
+    };
+    assert!(source.reader().is_none());
+    settle_source(&mut source);
+    assert!(source.current_reader().is_none());
+    let still_pending = source
+        .incoming
+        .try_recv()
+        .expect("pending reader untouched");
+    assert_eq!(still_pending.state(), RecorderState::Stopped);
+    assert_eq!(still_pending.queued_frames(), 0);
+}

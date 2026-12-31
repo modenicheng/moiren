@@ -233,6 +233,11 @@ pub(crate) trait RecordingSource: Send + 'static {
     /// The live reader, when one is attached. A rebindable source returns
     /// `None` while it waits for its replacement reader.
     fn reader(&mut self) -> Option<&mut RecorderReader>;
+    /// The currently attached reader without pulling or starting a pending
+    /// replacement. Used during stop, settle, and teardown.
+    fn current_reader(&mut self) -> Option<&mut RecorderReader> {
+        self.reader()
+    }
     /// Whether the worker should finalize independently of an explicit stop:
     /// a plain reader that stopped or disconnected, or a rebindable source
     /// whose slot closed and whose reader drained.
@@ -275,6 +280,9 @@ impl RebindSource {
 
 impl RecordingSource for RebindSource {
     fn reader(&mut self) -> Option<&mut RecorderReader> {
+        if self.shared.stop.load(Ordering::Acquire) {
+            return self.current.as_mut();
+        }
         let drained_dead = self.current.as_ref().is_some_and(|reader| {
             reader.state() == RecorderState::Disconnected && reader.queued_frames() == 0
         });
@@ -284,6 +292,10 @@ impl RecordingSource for RebindSource {
                 Err(_) => self.current = None,
             }
         }
+        self.current.as_mut()
+    }
+
+    fn current_reader(&mut self) -> Option<&mut RecorderReader> {
         self.current.as_mut()
     }
 
@@ -371,7 +383,11 @@ fn build_session<S: RecordingSink>(
             }))
             .unwrap_or_else(|_| Err(io::Error::other("recording destination panicked")));
             settle_source(source.0.as_mut());
-            let stats = source.0.as_mut().reader().map(|reader| reader.stats());
+            let stats = source
+                .0
+                .as_mut()
+                .current_reader()
+                .map(|reader| reader.stats());
             // Return a leased reader before publishing terminal status. Observers
             // can rely on Finished/Failed to mean the queue is no longer claimed.
             drop(source);
@@ -405,7 +421,7 @@ fn build_session<S: RecordingSink>(
 }
 
 fn settle_source(source: &mut dyn RecordingSource) {
-    let Some(reader) = source.reader() else {
+    let Some(reader) = source.current_reader() else {
         return;
     };
     reader.stop();
@@ -441,10 +457,10 @@ fn run<S: RecordingSink>(
     }
     loop {
         let stopping = shared.stop.load(Ordering::Acquire) || source.finished();
-        if stopping && let Some(reader) = source.reader() {
+        if stopping && let Some(reader) = source.current_reader() {
             reader.stop();
         }
-        let drained = drain_once(source, sink, channels, scratch);
+        let drained = drain_once(source, sink, channels, scratch, !stopping);
         {
             let mut status = shared.status.lock().unwrap_or_else(|p| p.into_inner());
             status.state = if stopping {
@@ -452,12 +468,17 @@ fn run<S: RecordingSink>(
             } else {
                 RecordingState::Recording
             };
+            let active = if stopping {
+                source.current_reader()
+            } else {
+                source.reader()
+            };
             // The session-level gate is authoritative: a rebindable source
             // waiting for its replacement reports the intent, not the
             // missing reader.
             status.paused = shared.pause_requested.load(Ordering::SeqCst)
-                || source.reader().is_some_and(|reader| reader.is_paused());
-            if let Some(reader) = source.reader() {
+                || active.as_ref().is_some_and(|reader| reader.is_paused());
+            if let Some(reader) = active {
                 status.stats = reader.stats();
             }
             status.written_frames = sink.written_frames();
@@ -467,7 +488,7 @@ fn run<S: RecordingSink>(
         // observe(). The stop handshake proves that no later publication can
         // follow this final queue snapshot.
         if stopping {
-            match source.reader() {
+            match source.current_reader() {
                 Some(reader) => {
                     if reader.is_quiescent() && reader.queued_frames() == 0 {
                         break;
@@ -494,8 +515,14 @@ fn drain_once<S: RecordingSink>(
     sink: &mut S,
     channels: usize,
     scratch: &mut [f32],
+    allow_rebind: bool,
 ) -> io::Result<usize> {
-    let Some(reader) = source.reader() else {
+    let reader = if allow_rebind {
+        source.reader()
+    } else {
+        source.current_reader()
+    };
+    let Some(reader) = reader else {
         return Ok(0);
     };
     let want = reader.queued_frames().min(DRAIN_CHUNK_FRAMES);

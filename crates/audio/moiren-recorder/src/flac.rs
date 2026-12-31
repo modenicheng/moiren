@@ -233,15 +233,28 @@ impl<W: Write + Seek> FlacRecording<W> {
 
     /// Encode every complete pending block. `flush_tail` also encodes the
     /// short final block; FLAC allows only the last frame to be smaller than
-    /// the stream's other blocks. Blocks are copied out before encoding:
-    /// `fill_and_encode` needs all of `self` mutably, and this runs on the
-    /// recording worker where a block-sized copy is noise next to encoding.
+    /// the stream's other blocks. Blocks fill `framebuf` directly from
+    /// `pending` with a single trailing drain so no per-block heap allocation
+    /// occurs.
     fn drain_blocks(&mut self, flush_tail: bool) -> io::Result<()> {
         let block_samples = self.block_size * self.channels;
-        while self.pending.len() >= block_samples {
-            let block: Vec<i32> = self.pending.drain(..block_samples).collect();
-            self.fill_and_encode(&block)?;
+        let mut offset = 0;
+        let mut result = Ok(());
+        while self.pending.len() - offset >= block_samples {
+            if let Err(error) = (&mut self.framebuf, &mut self.context)
+                .fill_interleaved(&self.pending[offset..offset + block_samples])
+                .map_err(|error| io::Error::other(format!("FLAC frame fill failed: {error:?}")))
+                .and_then(|()| self.encode_filled_frame())
+            {
+                result = Err(error);
+                break;
+            }
+            offset += block_samples;
         }
+        if offset > 0 {
+            self.pending.drain(..offset);
+        }
+        result?;
         if flush_tail && !self.pending.is_empty() {
             // FLAC's smallest legal block is 16 frames, and flacenc encodes
             // whatever is filled without checking that floor, so a shorter
@@ -253,16 +266,16 @@ impl<W: Write + Seek> FlacRecording<W> {
                 self.pending
                     .resize(SPEC_MIN_BLOCK_FRAMES * self.channels, 0);
             }
-            let tail = std::mem::take(&mut self.pending);
-            self.fill_and_encode(&tail)?;
+            (&mut self.framebuf, &mut self.context)
+                .fill_interleaved(&self.pending)
+                .map_err(|error| io::Error::other(format!("FLAC frame fill failed: {error:?}")))?;
+            self.pending.clear();
+            self.encode_filled_frame()?;
         }
         Ok(())
     }
 
-    fn fill_and_encode(&mut self, block: &[i32]) -> io::Result<()> {
-        (&mut self.framebuf, &mut self.context)
-            .fill_interleaved(block)
-            .map_err(|error| io::Error::other(format!("FLAC frame fill failed: {error:?}")))?;
+    fn encode_filled_frame(&mut self) -> io::Result<()> {
         let frame = encode_fixed_size_frame(
             &self.encoder,
             &self.framebuf,
