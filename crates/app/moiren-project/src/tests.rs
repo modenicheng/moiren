@@ -1037,3 +1037,64 @@ fn project_round_trips_a_one_mib_plugin_preset() {
         Some(preset.as_slice())
     );
 }
+
+#[test]
+fn from_parts_and_restore_graph_each_validate_graph_once() {
+    use moiren_app_model::{CompressorState, GraphNodeState, MixerState};
+    let mut graph = moiren_core::graph::LogicalGraph::new();
+    let src = graph.create_node(NodeKind::Source, 2).unwrap();
+    let sink = graph.create_node(NodeKind::Sink, 2).unwrap();
+    let states = vec![
+        GraphNodeState {
+            id: src,
+            label: "Input".into(),
+            gain: 1.0,
+            pan: 0.0,
+            mono: false,
+            swap: false,
+            mixer: MixerState::default(),
+            compressor: CompressorState::default(),
+            builtin: BuiltinState::None,
+            source: Some(InputSelection::Tone {
+                frequency_hz: 440.0,
+            }),
+            output_endpoint_id: None,
+            plugin: None,
+            tint: None,
+            media: None,
+        },
+        GraphNodeState {
+            id: sink,
+            label: "Output".into(),
+            gain: 1.0,
+            pan: 0.0,
+            mono: false,
+            swap: false,
+            mixer: MixerState::default(),
+            compressor: CompressorState::default(),
+            builtin: BuiltinState::None,
+            source: None,
+            output_endpoint_id: None,
+            plugin: None,
+            tint: None,
+            media: None,
+        },
+    ];
+    reset_to_graph_calls();
+    let document = ProjectDocument::from_parts("Single pass", &[], &graph, &states).unwrap();
+    assert_eq!(
+        to_graph_calls(),
+        1,
+        "ProjectDocument::from_parts must call to_graph once"
+    );
+
+    reset_to_graph_calls();
+    let (restored, restored_nodes, _) = document.restore_graph().unwrap();
+    assert_eq!(
+        to_graph_calls(),
+        1,
+        "ProjectDocument::restore_graph must call to_graph once"
+    );
+    assert_eq!(restored.nodes().len(), 2);
+    assert_eq!(restored_nodes.len(), 2);
+}

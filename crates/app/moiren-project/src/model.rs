@@ -62,7 +62,7 @@ impl ProjectDocument {
             version: PROJECT_VERSION,
             name: name.into(),
             session: None,
-            graph: Some(GraphDocument::from_parts(graph, states)?),
+            graph: Some(GraphDocument::from_parts_unchecked(graph, states)?),
             processing: None,
             layout: ProjectLayout::default(),
         };
@@ -88,6 +88,12 @@ impl ProjectDocument {
     }
 
     pub fn validate(&self) -> Result<(), PersistenceError> {
+        self.validate_with_restored().map(|_| ())
+    }
+
+    pub(super) fn validate_with_restored(
+        &self,
+    ) -> Result<Option<(super::RestoredGraph, Vec<ExportIntent>)>, PersistenceError> {
         if self.version != PROJECT_VERSION {
             return Err(PersistenceError::UnsupportedVersion {
                 document: "project",
@@ -109,15 +115,18 @@ impl ProjectDocument {
         if let Some(session) = &self.session {
             session.validate()?;
         }
-        if let Some(graph) = &self.graph {
+        let restored_graph = if let Some(graph) = &self.graph {
             let restored = graph.to_graph()?;
-            self.restore_exports(&restored.graph, &restored.node_ids)?;
+            let exports = self.restore_exports(&restored.graph, &restored.node_ids)?;
+            Some((restored, exports))
         } else if !self.exports.is_empty() {
             return Err(PersistenceError::invalid(
                 "exports",
                 "virtual exports require an explicit graph",
             ));
-        }
+        } else {
+            None
+        };
         if let Some(processing) = self.processing {
             processing
                 .validate()
@@ -146,7 +155,7 @@ impl ProjectDocument {
                 }
             }
         }
-        Ok(())
+        Ok(restored_graph)
     }
 
     /// V1 physical and tone selectors keep their meaning. New export intent is

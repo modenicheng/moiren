@@ -243,7 +243,16 @@ impl ServiceContext {
         &mut self,
         document: moiren_project::ProjectDocument,
     ) -> Result<(), String> {
-        document.validate().map_err(|error| error.to_string())?;
+        let restored_graph = if document.graph.is_some() {
+            Some(
+                document
+                    .restore_graph()
+                    .map_err(|error| error.to_string())?,
+            )
+        } else {
+            document.validate().map_err(|error| error.to_string())?;
+            None
+        };
         let mut audio = self.audio_settings.clone();
         if let Some(processing) = document.processing {
             audio.processing = processing;
@@ -255,14 +264,13 @@ impl ServiceContext {
             audio.processing.block_frames = session.max_block_frames as u32;
         }
         audio.validate().map_err(|error| error.to_string())?;
-        if let Some(graph) = &document.graph {
+        if let Some((restored, nodes, exports)) = restored_graph {
             // The document layer restores pure values; assembling them into
             // the runtime preparation (revisions, plugin library) stays on
             // the service side of the moiren-project boundary.
-            let (restored, nodes, exports) = document
-                .restore_graph()
-                .map_err(|error| error.to_string())?;
-            debug_assert_eq!(restored.nodes().len(), graph.nodes.len());
+            if let Some(graph) = &document.graph {
+                debug_assert_eq!(restored.nodes().len(), graph.nodes.len());
+            }
             self.graph.replace_with_exports(restored, nodes, exports)?;
         } else if let Some(spec) = document.session_spec().map_err(|error| error.to_string())? {
             let mut candidate = ServiceGraph::default();
