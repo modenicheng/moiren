@@ -151,8 +151,8 @@ impl PluginController for Vst3Controller {
             },
         );
         match result {
-            Ok(inner) => inner,
-            Err(err) => {
+            Ok(Ok(size)) => Ok(size),
+            Ok(Err(err)) | Err(err) => {
                 *handler.callbacks.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 Err(err)
             }
@@ -396,7 +396,8 @@ fn split_segment(blob: &[u8]) -> Result<(&[u8], &[u8]), PluginError> {
 
 /// Scan every Audio Module Class in a VST3 binary (or bundle binary).
 pub(crate) fn scan_descriptors(path: &Path) -> Result<Vec<PluginDescriptor>, PluginError> {
-    let (_module, factory) = load_factory(path)?;
+    let factory_handle = load_factory(path)?;
+    let factory = factory_handle.as_ptr();
     // SAFETY: live factory; the upgrade is optional.
     let factory2 = unsafe { IPluginFactory::query_factory2(factory) };
     // SAFETY: live factory.
@@ -455,4 +456,290 @@ pub(crate) fn scan_descriptors(path: &Path) -> Result<Vec<PluginDescriptor>, Plu
         unsafe { IPluginFactory2::release(factory2) };
     }
     Ok(descriptors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vst3::Vst3Core;
+    use crate::vst3::host_objects::{COMPONENT_HANDLER_VTABLE, ComponentHandlerObject};
+    use std::ffi::c_void;
+    use std::marker::PhantomData;
+    use std::os::raw::c_char;
+    use std::sync::atomic::AtomicBool;
+
+    struct NoopCallbacks;
+    impl EditorHostCallbacks for NoopCallbacks {
+        fn request_resize(&self, _size: EditorSize) -> bool {
+            false
+        }
+        fn mark_dirty(&self) {}
+        fn request_callback(&self) {}
+    }
+
+    unsafe extern "system" fn noop_qi(_: *mut c_void, _: *const u8, _: *mut *mut c_void) -> i32 {
+        K_NO_INTERFACE
+    }
+    unsafe extern "system" fn noop_add_ref(_: *mut c_void) -> u32 {
+        1
+    }
+    unsafe extern "system" fn noop_release(_: *mut c_void) -> u32 {
+        0
+    }
+    unsafe extern "system" fn comp_ok(_: *mut IComponent, _: *mut c_void) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn comp_term(_: *mut IComponent) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn comp_cid(_: *mut IComponent, _: *mut u8) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn comp_io(_: *mut IComponent, _: i32) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn comp_bus_count(_: *mut IComponent, _: i32, _: i32) -> i32 {
+        0
+    }
+    unsafe extern "system" fn comp_bus_info(
+        _: *mut IComponent,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: *mut BusInfo,
+    ) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn comp_routing(
+        _: *mut IComponent,
+        _: *mut c_void,
+        _: *mut c_void,
+    ) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn comp_activate_bus(
+        _: *mut IComponent,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: TBool,
+    ) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn comp_active(_: *mut IComponent, _: TBool) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn comp_stream(_: *mut IComponent, _: *mut IBStream) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn audio_arr(
+        _: *mut IAudioProcessor,
+        _: *mut u64,
+        _: i32,
+        _: *mut u64,
+        _: i32,
+    ) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn audio_get_arr(
+        _: *mut IAudioProcessor,
+        _: i32,
+        _: i32,
+        _: *mut u64,
+    ) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn audio_can(_: *mut IAudioProcessor, _: i32) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn audio_u32(_: *mut IAudioProcessor) -> u32 {
+        0
+    }
+    unsafe extern "system" fn audio_setup(_: *mut IAudioProcessor, _: *mut ProcessSetup) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn audio_proc(_: *mut IAudioProcessor, _: TBool) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn audio_process(_: *mut IAudioProcessor, _: *mut ProcessData) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn ctrl_init(_: *mut IEditController, _: *mut c_void) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn ctrl_term(_: *mut IEditController) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn ctrl_stream(_: *mut IEditController, _: *mut IBStream) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn ctrl_count(_: *mut IEditController) -> i32 {
+        0
+    }
+    unsafe extern "system" fn ctrl_info(
+        _: *mut IEditController,
+        _: i32,
+        _: *mut ParameterInfo,
+    ) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn ctrl_str(
+        _: *mut IEditController,
+        _: ParamID,
+        _: ParamValue,
+        _: *mut String128,
+    ) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn ctrl_val(
+        _: *mut IEditController,
+        _: ParamID,
+        _: *const TChar,
+        _: *mut ParamValue,
+    ) -> i32 {
+        K_RESULT_FALSE
+    }
+    unsafe extern "system" fn ctrl_conv(
+        _: *mut IEditController,
+        _: ParamID,
+        v: ParamValue,
+    ) -> ParamValue {
+        v
+    }
+    unsafe extern "system" fn ctrl_get(_: *mut IEditController, _: ParamID) -> ParamValue {
+        0.0
+    }
+    unsafe extern "system" fn ctrl_set(_: *mut IEditController, _: ParamID, _: ParamValue) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn ctrl_handler(_: *mut IEditController, _: *mut c_void) -> i32 {
+        K_RESULT_OK
+    }
+    unsafe extern "system" fn ctrl_null_view(
+        _: *mut IEditController,
+        _: *const c_char,
+    ) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+
+    static COMP_VT: IComponentVtable = IComponentVtable {
+        query_interface: noop_qi,
+        add_ref: noop_add_ref,
+        release: noop_release,
+        initialize: comp_ok,
+        terminate: comp_term,
+        get_controller_class_id: comp_cid,
+        set_io_mode: comp_io,
+        get_bus_count: comp_bus_count,
+        get_bus_info: comp_bus_info,
+        get_routing_info: comp_routing,
+        activate_bus: comp_activate_bus,
+        set_active: comp_active,
+        set_state: comp_stream,
+        get_state: comp_stream,
+    };
+    static AUDIO_VT: IAudioProcessorVtable = IAudioProcessorVtable {
+        query_interface: noop_qi,
+        add_ref: noop_add_ref,
+        release: noop_release,
+        set_bus_arrangements: audio_arr,
+        get_bus_arrangement: audio_get_arr,
+        can_process_sample_size: audio_can,
+        get_latency_samples: audio_u32,
+        setup_processing: audio_setup,
+        set_processing: audio_proc,
+        process: audio_process,
+        get_tail_samples: audio_u32,
+    };
+    static CTRL_VT: IEditControllerVtable = IEditControllerVtable {
+        query_interface: noop_qi,
+        add_ref: noop_add_ref,
+        release: noop_release,
+        initialize: ctrl_init,
+        terminate: ctrl_term,
+        set_component_state: ctrl_stream,
+        set_state: ctrl_stream,
+        get_state: ctrl_stream,
+        get_parameter_count: ctrl_count,
+        get_parameter_info: ctrl_info,
+        get_param_string_by_value: ctrl_str,
+        get_param_value_by_string: ctrl_val,
+        normalized_param_to_plain: ctrl_conv,
+        plain_param_to_normalized: ctrl_conv,
+        get_param_normalized: ctrl_get,
+        set_param_normalized: ctrl_set,
+        set_component_handler: ctrl_handler,
+        create_view: ctrl_null_view,
+    };
+
+    #[test]
+    fn open_editor_clears_callbacks_on_non_panic_error() {
+        let mut comp = IComponent { vtable: &COMP_VT };
+        let mut audio = IAudioProcessor { vtable: &AUDIO_VT };
+        let mut ctrl = IEditController { vtable: &CTRL_VT };
+        let (tx, _rx) = rtrb::RingBuffer::new(4);
+        let handler = Box::into_raw(Box::new(ComponentHandlerObject {
+            iface: IComponentHandler {
+                vtable: &COMPONENT_HANDLER_VTABLE,
+            },
+            refs: AtomicU32::new(1),
+            ui_to_rt: Mutex::new(tx),
+            callbacks: Mutex::new(None),
+            dirty: AtomicBool::new(false),
+        }));
+        let core = Arc::new(Vst3Core {
+            descriptor: PluginDescriptor {
+                format: PluginFormat::Vst3,
+                path: Path::new("fake.vst3").to_path_buf(),
+                id: "00".repeat(16),
+                name: "Fake".into(),
+                vendor: String::new(),
+                version: String::new(),
+                input_channels: 2,
+                output_channels: 2,
+                is_synth: false,
+                has_editor: true,
+                categories: Vec::new(),
+                buses: PluginBusLayout::default(),
+            },
+            parameters: Vec::new(),
+            _module: crate::module::test_shared_module(),
+            component: &mut comp,
+            audio: &mut audio,
+            controller: &mut ctrl,
+            controller_is_separate: false,
+            host: std::ptr::null_mut(),
+            handler,
+            component_connection: std::ptr::null_mut(),
+            controller_connection: std::ptr::null_mut(),
+            latency: 0,
+        });
+        let mut controller = Vst3Controller {
+            core: Arc::clone(&core),
+            view: std::ptr::null_mut(),
+            scale_support: std::ptr::null_mut(),
+            plug_frame: std::ptr::null_mut(),
+            editor_open: false,
+            _audio: None,
+            _not_send: PhantomData,
+        };
+        let err = controller
+            .open_editor(
+                RawWindowHandle(std::ptr::null_mut()),
+                1.0,
+                Arc::new(NoopCallbacks),
+            )
+            .expect_err("null view must fail");
+        assert!(err.to_string().contains("createView returned null"));
+        assert!(!controller.is_editor_open());
+        let callbacks_empty = unsafe { &*core.handler }
+            .callbacks
+            .lock()
+            .unwrap()
+            .is_none();
+        assert!(
+            callbacks_empty,
+            "handler.callbacks must be cleared on non-panic error"
+        );
+    }
 }

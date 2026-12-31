@@ -46,6 +46,12 @@ fn registry() -> &'static Mutex<HashMap<PathBuf, Weak<SharedModule>>> {
     REGISTRY.get_or_init(Mutex::default)
 }
 
+fn lock_registry(
+    mutex: &Mutex<HashMap<PathBuf, Weak<SharedModule>>>,
+) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Weak<SharedModule>>> {
+    mutex.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// Acquire the shared handle for `path`, loading it if no live handle
 /// exists. `init` receives the freshly loaded library exactly once per
 /// actual load and may run module-level initialization (CLAP entry init);
@@ -55,7 +61,7 @@ pub(crate) fn acquire_module(
     init: impl FnOnce(&Library) -> Result<Option<unsafe extern "C" fn()>, PluginError>,
 ) -> Result<Arc<SharedModule>, PluginError> {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let mut registry = registry().lock().expect("module registry poisoned");
+    let mut registry = lock_registry(registry());
     if let Some(live) = registry.get(&canonical).and_then(Weak::upgrade) {
         return Ok(live);
     }
@@ -68,4 +74,35 @@ pub(crate) fn acquire_module(
     let module = Arc::new(SharedModule { library, deinit });
     registry.insert(canonical, Arc::downgrade(&module));
     Ok(module)
+}
+
+#[cfg(test)]
+pub(crate) fn test_shared_module() -> Arc<SharedModule> {
+    #[cfg(windows)]
+    let library: Library = libloading::os::windows::Library::this()
+        .expect("current module handle")
+        .into();
+    #[cfg(unix)]
+    let library: Library = libloading::os::unix::Library::this().into();
+    Arc::new(SharedModule {
+        library,
+        deinit: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_registry_mutex_recovers_without_panicking() {
+        let mutex = Mutex::new(HashMap::<PathBuf, Weak<SharedModule>>::new());
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = mutex.lock().unwrap();
+            panic!("poison registry");
+        }));
+        assert!(mutex.is_poisoned());
+        let guard = lock_registry(&mutex);
+        assert!(guard.is_empty());
+    }
 }
