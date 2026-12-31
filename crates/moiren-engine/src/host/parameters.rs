@@ -193,27 +193,30 @@ impl Router {
             true
         });
     }
+    /// Returns `true` when `project` was mutated (a `Frame`-timed parameter applied).
     pub(crate) fn reply(
         &mut self,
         reply: ControlReply,
         project: &mut EngineProject,
         closing: bool,
-    ) {
+    ) -> bool {
         let Some(index) = self.pending.iter().position(|pending| {
             pending.id == reply.request_id
                 && pending.submitted == Some((reply.plan_revision, reply.timeline_epoch))
         }) else {
-            return;
+            return false;
         };
         let pending = &mut self.pending[index];
         pending.outstanding = pending.outstanding.saturating_sub(1);
         let applied = matches!(reply.code, ReplyCode::Applied | ReplyCode::AppliedLate);
         let mut completed = false;
+        let mut project_changed = false;
         if applied {
             if matches!(pending.timing, ParameterTiming::Frame { .. })
                 && project.target_exists(pending.target)
             {
                 project.set_parameter(pending.target, pending.value);
+                project_changed = true;
             }
         } else if reply.code == ReplyCode::StaleRevision
             && !closing
@@ -232,7 +235,7 @@ impl Router {
                 pending.keys.clear();
                 pending.next_key = 0;
                 pending.outstanding = 0;
-                return;
+                return false;
             }
             finish(pending, ParameterOutcome::Superseded);
             completed = true;
@@ -249,7 +252,7 @@ impl Router {
         }
         // Not complete until every physical key either applied or failed.
         if !completed && (pending.outstanding > 0 || pending.next_key < pending.keys.len()) {
-            return;
+            return project_changed;
         }
         if !completed {
             finish(pending, ParameterOutcome::Applied(reply));
@@ -262,19 +265,23 @@ impl Router {
             pending.keys.clear();
             pending.next_key = 0;
             pending.outstanding = 0;
-            return;
+            return project_changed;
         }
         self.pending.remove(index);
+        project_changed
     }
+    /// Returns `true` when any applied reply mutated `project`.
     pub(crate) fn poll(
         &mut self,
         control: &mut ControlPort,
         project: &mut EngineProject,
         closing: bool,
-    ) {
+    ) -> bool {
+        let mut changed = false;
         while let Some(reply) = control.poll_applied() {
-            self.reply(reply, project, closing);
+            changed |= self.reply(reply, project, closing);
         }
+        changed
     }
     pub(crate) fn close(&mut self) {
         for pending in self.pending.drain(..) {

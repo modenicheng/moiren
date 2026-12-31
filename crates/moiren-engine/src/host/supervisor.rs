@@ -33,7 +33,7 @@ struct Active<S: ProcessingSample> {
     control: ControlPort,
     bindings: CompiledBindings,
     snapshot: PlanSnapshot,
-    project: EngineProject,
+    project: Arc<EngineProject>,
     graph: u64,
     signals: moiren_signal::HostControl,
     owner_generation: u64,
@@ -43,7 +43,7 @@ struct Candidate {
     control: ControlPort,
     bindings: CompiledBindings,
     snapshot: PlanSnapshot,
-    project: EngineProject,
+    project: Arc<EngineProject>,
     graph: u64,
     parameter_intent: u64,
     readers: PreparedReaders,
@@ -60,6 +60,8 @@ struct Supervisor<S: ProcessingSample> {
     prepare_worker: thread::JoinHandle<()>,
     cleanup_worker: thread::JoinHandle<()>,
     project: EngineProject,
+    desired_dirty: bool,
+    prune_dirty: bool,
     desired: u64,
     plan_revision: u64,
     owner_generation: u64,
@@ -124,6 +126,8 @@ pub(crate) fn spawn<S: ProcessingSample>(
         prepare_worker,
         cleanup_worker,
         project,
+        desired_dirty: false,
+        prune_dirty: true,
         desired: 1,
         plan_revision: 0,
         owner_generation: 0,
@@ -194,10 +198,12 @@ impl<S: ProcessingSample> Supervisor<S> {
             self.owner_status();
             // No candidate can still need a non-active shape. Prune before
             // scheduling so bounded topic/host slots are available immediately.
-            if self.idle() {
-                self.shared
+            // Dirty-gated so idle 1 ms ticks skip locking and scanning the hub.
+            if self.idle() && self.prune_dirty {
+                self.prune_dirty = self
+                    .shared
                     .signals
-                    .prune(self.active.as_ref().map(|active| &active.project));
+                    .prune(self.active.as_ref().map(|active| active.project.as_ref()));
             }
             let closing = self.closing();
             if closing
@@ -220,8 +226,9 @@ impl<S: ProcessingSample> Supervisor<S> {
                 self.schedule();
             }
             if let Some(active) = &mut self.active {
-                self.router
-                    .poll(&mut active.control, &mut self.project, closing);
+                self.desired_dirty |=
+                    self.router
+                        .poll(&mut active.control, &mut self.project, closing);
                 if active.confirmed && !closing {
                     let frame = active
                         .owner
@@ -276,7 +283,7 @@ impl<S: ProcessingSample> Supervisor<S> {
             .snapshot
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        if snapshot.desired.as_ref() != &self.project {
+        if self.desired_dirty {
             snapshot.desired = Arc::new(self.project);
         }
         snapshot.active = None;
@@ -292,9 +299,10 @@ impl<S: ProcessingSample> Supervisor<S> {
     fn reclaimed(&mut self) {
         while let Ok(result) = self.reclaimed.try_recv() {
             self.cleanup_inflight -= 1;
+            self.prune_dirty = true;
             let closing = self.closing();
             for reply in result.replies {
-                self.router.reply(reply, &mut self.project, closing);
+                self.desired_dirty |= self.router.reply(reply, &mut self.project, closing);
             }
             if let Some(error) = result.error {
                 self.cleanup_error = Some(error.clone());
@@ -317,6 +325,7 @@ impl<S: ProcessingSample> Supervisor<S> {
         let Some(active) = self.active.take() else {
             return;
         };
+        self.prune_dirty = true;
         let pending = self.pending.take();
         let mut controls = vec![active.control];
         let pending_readers = pending.map(|pending| {
@@ -344,21 +353,22 @@ fn transport_compatible(previous: &EngineProject, desired: &EngineProject) -> bo
     if previous.processing.engine != desired.processing.engine {
         return false;
     }
-    let io = |project: &EngineProject| {
+    fn io_iter(
+        project: &EngineProject,
+    ) -> impl Iterator<
+        Item = (
+            moiren_core::graph::NodeId,
+            &NodeConfig,
+            Option<&moiren_core::graph::Node>,
+        ),
+    > {
         project
             .nodes
             .iter()
             .filter(|(_, config)| matches!(config, NodeConfig::Input(_) | NodeConfig::Output(_)))
-            .map(|(&node, config)| {
-                (
-                    node,
-                    config.clone(),
-                    project.graph.get_node(node).unwrap().clone(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    io(previous) == io(desired)
+            .map(|(&node, config)| (node, config, project.graph.get_node(node).ok()))
+    }
+    io_iter(previous).eq(io_iter(desired))
 }
 fn same_structure(previous: &EngineProject, desired: &EngineProject) -> bool {
     // Strip values are live parameters (like edge SendParams): changes flow

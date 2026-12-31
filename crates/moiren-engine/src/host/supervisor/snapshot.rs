@@ -1,11 +1,16 @@
 use super::*;
 
+enum PluginFaultsSource<'a> {
+    Empty,
+    Bindings(&'a CompiledBindings),
+}
+
 /// One tick's metadata sources, gathered before the snapshot lock. The
 /// publisher compares these against the published state field by field and
 /// writes only what changed, so an idle tick at the 1–5 ms poll period no
-/// longer re-clones fault strings or re-collects the plugin fault maps
-/// (audit 04-7). `Blocked` carries its reason by reference; the clone
-/// happens only when the published reason differs.
+/// longer re-clones fault strings or allocates plugin fault maps (audit 04-7).
+/// `Blocked` carries its reason by reference; the clone happens only when the
+/// published reason differs.
 struct HostStateInputs<'a> {
     closing: bool,
     running: bool,
@@ -20,7 +25,7 @@ struct HostStateInputs<'a> {
     update: UpdateSource<'a>,
     fault: &'a Option<Diagnostic>,
     cleanup_error: &'a Option<BackendError>,
-    plugin_faults: BTreeMap<moiren_core::graph::NodeId, u64>,
+    plugin_faults: PluginFaultsSource<'a>,
     plugin_init_failures: Option<&'a BTreeMap<moiren_core::graph::NodeId, String>>,
 }
 
@@ -68,9 +73,28 @@ impl HostStateInputs<'_> {
             state.cleanup_error = self.cleanup_error.clone();
             changed = true;
         }
-        if state.plugin_faults != self.plugin_faults {
-            state.plugin_faults = self.plugin_faults;
-            changed = true;
+        match self.plugin_faults {
+            PluginFaultsSource::Empty => {
+                if !state.plugin_faults.is_empty() {
+                    state.plugin_faults.clear();
+                    changed = true;
+                }
+            }
+            PluginFaultsSource::Bindings(bindings) => {
+                let nonzero = bindings.plugin_faults().filter(|&(_, count)| count != 0);
+                if !state
+                    .plugin_faults
+                    .iter()
+                    .map(|(&node, &count)| (node, count))
+                    .eq(nonzero)
+                {
+                    state.plugin_faults.clear();
+                    state
+                        .plugin_faults
+                        .extend(bindings.plugin_faults().filter(|&(_, count)| count != 0));
+                    changed = true;
+                }
+            }
         }
         match self.plugin_init_failures {
             Some(failures) if state.plugin_init_failures != *failures => {
@@ -125,7 +149,7 @@ fn write_if_changed<T: PartialEq>(slot: &mut T, value: T) -> bool {
 }
 
 impl<S: ProcessingSample> Supervisor<S> {
-    pub(super) fn publish_snapshot(&self) {
+    pub(super) fn publish_snapshot(&mut self) {
         let closing = self.closing();
         let active = self.active.as_ref().filter(|active| active.confirmed);
         let update = if let Some((basis, reason)) = &self.blocked {
@@ -153,35 +177,26 @@ impl<S: ProcessingSample> Supervisor<S> {
                 .timeline()
                 .filter(|timeline| (timeline.revision, timeline.epoch) == active.control.identity())
         });
-        // The fault map is collected into scratch first: an empty collection
-        // allocates nothing, and only a real difference moves it into the
-        // published state (audit 04-7).
-        let mut plugin_faults = BTreeMap::new();
-        if let Some(active) = active {
-            for (node, failed) in active.bindings.plugin_faults() {
-                if failed != 0 {
-                    plugin_faults.insert(node, failed);
-                }
-            }
-        }
+        let plugin_faults = match active {
+            Some(active) => PluginFaultsSource::Bindings(&active.bindings),
+            None => PluginFaultsSource::Empty,
+        };
         let mut snapshot = self
             .shared
             .snapshot
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        // Publish both projects and metadata while holding the same lock. Arc
-        // reuse keeps frequent timeline reads from copying an unchanged graph.
-        if snapshot.desired.as_ref() != &self.project {
+        // Publish both projects and metadata while holding the same lock.
+        // `desired_dirty` and `Arc::ptr_eq` avoid deep `EngineProject`
+        // equality checks on every 1 ms poll tick (audit 04-7).
+        if self.desired_dirty {
             snapshot.desired = Arc::new(self.project.clone());
+            self.desired_dirty = false;
         }
-        snapshot.active = active.map(|active| {
-            snapshot
-                .active
-                .as_ref()
-                .filter(|project| project.as_ref() == &active.project)
-                .cloned()
-                .unwrap_or_else(|| Arc::new(active.project.clone()))
-        });
+        match (&mut snapshot.active, active) {
+            (Some(current), Some(active)) if Arc::ptr_eq(current, &active.project) => {}
+            (slot, active) => *slot = active.map(|active| Arc::clone(&active.project)),
+        }
         // Audit 04-7: the metadata layer is written field by field only where
         // a source changed, so an unchanged tick stops re-cloning fault
         // strings and re-collecting the plugin maps. The published content is
@@ -234,7 +249,7 @@ mod tests {
             update: UpdateSource::Idle,
             fault: &NO_FAULT,
             cleanup_error: &NO_CLEANUP_ERROR,
-            plugin_faults: BTreeMap::new(),
+            plugin_faults: PluginFaultsSource::Empty,
             plugin_init_failures: None,
         }
     }

@@ -34,6 +34,7 @@ impl<S: ProcessingSample> Supervisor<S> {
                 self.shared
                     .signals
                     .activate(active.owner_generation, &active.project);
+                self.prune_dirty = true;
                 let control = std::mem::replace(&mut active.control, candidate.control);
                 let graph = active.graph;
                 let plan = active.control.identity().0;
@@ -67,6 +68,7 @@ impl<S: ProcessingSample> Supervisor<S> {
             return;
         };
         self.preparing = None;
+        self.prune_dirty = true;
         let eligible = !self.closing() && completion.basis == self.basis() && !self.unavailable();
         if !eligible {
             if let Ok(ready) = completion.result {
@@ -120,7 +122,7 @@ impl<S: ProcessingSample> Supervisor<S> {
                     control: initial.control,
                     bindings: initial.bindings,
                     snapshot: initial.snapshot,
-                    project: completion.project,
+                    project: Arc::new(completion.project),
                     graph: completion.basis.graph,
                     signals: initial.signals,
                     owner_generation: completion.basis.owner,
@@ -142,7 +144,7 @@ impl<S: ProcessingSample> Supervisor<S> {
                             control: update.control,
                             bindings: update.bindings,
                             snapshot,
-                            project: completion.project,
+                            project: Arc::new(completion.project),
                             graph: completion.basis.graph,
                             parameter_intent: completion.basis.parameter_intent,
                             readers,
@@ -212,7 +214,7 @@ impl<S: ProcessingSample> Supervisor<S> {
         let Some(active) = &self.active else {
             return;
         };
-        let prepared = active.project.clone();
+        let prepared = Arc::clone(&active.project);
         self.send_values(&prepared);
     }
 
