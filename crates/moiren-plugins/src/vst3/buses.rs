@@ -182,7 +182,8 @@ pub fn probe_component_buses(
 }
 
 fn probe_inner(path: &Path, class_id: &str) -> Result<BusDiscovery, PluginError> {
-    let (_module, factory) = super::load_factory(path)?;
+    let factory_handle = super::load_factory(path)?;
+    let factory = factory_handle.as_ptr();
     let Some(cid) = super::hex_to_cid(class_id) else {
         return Err(PluginError::Entry(format!(
             "descriptor id {class_id:?} is not a 32-digit class CID"

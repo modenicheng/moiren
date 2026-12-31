@@ -80,6 +80,9 @@ impl ManagedDriver {
         // Any apply — automatic or explicit — consumes the pending auto-apply
         // deadline; a structural edit during this apply re-arms it.
         self.auto_apply_deadline = None;
+        if self.owner.is_none() && (self.cleaning > 0 || self.exiting) {
+            return;
+        }
         let retry =
             std::mem::take(&mut self.retry_failed_streams) && self.has_null_physical_stream();
         let mut preparation = c.graph.preparation();

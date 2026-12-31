@@ -612,6 +612,14 @@ impl ServiceGraph {
             plugins: super::plugins::empty_library(),
         }
     }
+    /// Borrowed mixer-strip projection avoiding a full graph clone on live edits.
+    pub(crate) fn mixer_configs(&self) -> Vec<(NodeId, moiren_engine::processor::StripConfig)> {
+        mixer::mixer_configs(&self.snapshot.graph, &self.snapshot.nodes)
+    }
+    /// Borrowed primary Gain/Pan lookup avoiding a full graph clone.
+    pub(crate) fn gain_pan_nodes(&self) -> Option<(NodeId, NodeId)> {
+        preparation::gain_pan_nodes(&self.snapshot.graph)
+    }
 
     /// Stamp the current plugin library into the graph domain: `BindPlugin`
     /// resolves the assigned plugin's descriptor against it for the atomic

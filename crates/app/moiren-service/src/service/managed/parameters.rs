@@ -24,20 +24,29 @@ impl ManagedDriver {
         {
             return;
         }
-        if let Some(confirmation) = self.confirm_parameters.take() {
-            self.confirmation_values.clear();
-            if c.graph.snapshot().pending_revision == Some(confirmation.revision) {
-                c.graph.clear_pending();
-            }
+        if let Some(confirmation) = self.confirm_parameters.take()
+            && c.graph.pending_revision() == Some(confirmation.revision)
+        {
+            c.graph.clear_pending();
         }
-        if let Some(intent) = self.unsent.iter_mut().find(|intent| intent.0 == target) {
-            intent.1 = value;
-        } else if self.unsent.len() < 64 {
-            self.unsent.push((target, value));
-        } else {
-            c.control.dropped_parameters = c.control.dropped_parameters.saturating_add(1);
-            c.graph
-                .record_error("The live parameter queue is busy; the candidate value is kept");
+        let accepted =
+            if let Some(intent) = self.unsent.iter_mut().find(|intent| intent.0 == target) {
+                intent.1 = value;
+                true
+            } else if self.unsent.len() < 64 {
+                self.unsent.push((target, value));
+                true
+            } else {
+                c.control.dropped_parameters = c.control.dropped_parameters.saturating_add(1);
+                c.graph
+                    .record_error("The live parameter queue is busy; the candidate value is kept");
+                false
+            };
+        // Drop only the superseded target from the interrupted Apply's initial
+        // values so unrelated nodes still receive their compiled-default overrides.
+        if accepted {
+            self.confirmation_values
+                .retain(|(pending, _)| *pending != target);
         }
         c.control.pending_node_parameters = self.unsent.len();
     }
@@ -60,7 +69,7 @@ impl ManagedDriver {
             return;
         }
         let configs: BTreeMap<NodeId, moiren_engine::processor::StripConfig> =
-            c.graph.preparation().mixer_configs().into_iter().collect();
+            c.graph.mixer_configs().into_iter().collect();
         for (node, config) in &configs {
             let desired = (config.gain, config.muted);
             let changed = *node == edited

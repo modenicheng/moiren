@@ -1062,6 +1062,10 @@ impl PluginController for ClapController {
         let Some(gui) = self.gui_ext else {
             return Err(PluginError::Init("plugin does not expose clap.gui".into()));
         };
+        let api = CLAP_WINDOW_API_WIN32.as_ptr().cast();
+        if self.editor_open {
+            self.close_editor();
+        }
         let host_state = unsafe { &*self.core.host_state };
         host_state
             .main_thread_tag
@@ -1070,11 +1074,6 @@ impl PluginController for ClapController {
             .callbacks
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(callbacks);
-
-        let api = CLAP_WINDOW_API_WIN32.as_ptr().cast();
-        if self.editor_open {
-            self.close_editor();
-        }
         let result = guarded(&self.descriptor.path, "clap.gui open", || {
             unsafe {
                 if !(gui.is_api_supported)(self.core.plugin, api, false) {
@@ -1105,8 +1104,14 @@ impl PluginController for ClapController {
             }
         });
         match result {
-            Ok(inner) => inner,
-            Err(err) => Err(err),
+            Ok(Ok(size)) => Ok(size),
+            Ok(Err(err)) | Err(err) => {
+                *host_state
+                    .callbacks
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = None;
+                Err(err)
+            }
         }
     }
 
@@ -1322,5 +1327,266 @@ impl PluginController for ClapController {
     fn reclaim_audio(&mut self, audio: Box<dyn PluginInstance>) {
         self.close_editor();
         drop(audio);
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    struct TaggedCallbacks(usize, Arc<AtomicUsize>);
+    impl EditorHostCallbacks for TaggedCallbacks {
+        fn request_resize(&self, _size: EditorSize) -> bool {
+            false
+        }
+        fn mark_dirty(&self) {
+            self.1.store(self.0, Ordering::Release);
+        }
+        fn request_callback(&self) {}
+    }
+
+    unsafe extern "C" fn stub_init(_: *const c_char) -> bool {
+        true
+    }
+    unsafe extern "C" fn stub_deinit() {}
+    unsafe extern "C" fn stub_get_factory(_: *const c_char) -> *const c_void {
+        std::ptr::null()
+    }
+    unsafe extern "C" fn stub_plugin_init(_: *const ClapPlugin) -> bool {
+        true
+    }
+    unsafe extern "C" fn stub_destroy(plugin: *const ClapPlugin) {
+        unsafe { drop(Box::from_raw(plugin.cast_mut())) };
+    }
+    unsafe extern "C" fn stub_activate(_: *const ClapPlugin, _: f64, _: u32, _: u32) -> bool {
+        true
+    }
+    unsafe extern "C" fn stub_void(_: *const ClapPlugin) {}
+    unsafe extern "C" fn stub_start(_: *const ClapPlugin) -> bool {
+        true
+    }
+    unsafe extern "C" fn stub_process(_: *const ClapPlugin, _: *const ClapProcess) -> i32 {
+        CLAP_PROCESS_CONTINUE
+    }
+    unsafe extern "C" fn stub_get_ext(_: *const ClapPlugin, _: *const c_char) -> *const c_void {
+        std::ptr::null()
+    }
+    unsafe extern "C" fn gui_supported(_: *const ClapPlugin, _: *const c_char, _: bool) -> bool {
+        true
+    }
+    unsafe extern "C" fn gui_unsupported(_: *const ClapPlugin, _: *const c_char, _: bool) -> bool {
+        false
+    }
+    unsafe extern "C" fn gui_create(_: *const ClapPlugin, _: *const c_char, _: bool) -> bool {
+        true
+    }
+    unsafe extern "C" fn gui_destroy(_: *const ClapPlugin) {}
+    unsafe extern "C" fn gui_set_scale(_: *const ClapPlugin, _: f64) -> bool {
+        true
+    }
+    unsafe extern "C" fn gui_get_size(_: *const ClapPlugin, w: *mut u32, h: *mut u32) -> bool {
+        unsafe {
+            *w = 320;
+            *h = 200;
+        }
+        true
+    }
+    unsafe extern "C" fn gui_can_resize(_: *const ClapPlugin) -> bool {
+        false
+    }
+    unsafe extern "C" fn gui_adjust_size(_: *const ClapPlugin, _: *mut u32, _: *mut u32) -> bool {
+        true
+    }
+    unsafe extern "C" fn gui_set_size(_: *const ClapPlugin, _: u32, _: u32) -> bool {
+        true
+    }
+    unsafe extern "C" fn gui_set_parent(_: *const ClapPlugin, _: *const ClapWindow) -> bool {
+        true
+    }
+    unsafe extern "C" fn gui_show(_: *const ClapPlugin) -> bool {
+        true
+    }
+    unsafe extern "C" fn gui_hide(_: *const ClapPlugin) -> bool {
+        true
+    }
+    unsafe extern "C" fn gui_preferred_api(
+        _: *const ClapPlugin,
+        _: *mut *const c_char,
+        _: *mut bool,
+    ) -> bool {
+        false
+    }
+    unsafe extern "C" fn gui_resize_hints(
+        _: *const ClapPlugin,
+        _: *mut ClapGuiResizeHints,
+    ) -> bool {
+        false
+    }
+    unsafe extern "C" fn gui_set_transient(_: *const ClapPlugin, _: *const ClapWindow) -> bool {
+        true
+    }
+    unsafe extern "C" fn gui_suggest_title(_: *const ClapPlugin, _: *const c_char) {}
+
+    static FAKE_ENTRY: ClapEntry = ClapEntry {
+        clap_version: ClapVersion {
+            major: 1,
+            minor: 2,
+            revision: 0,
+        },
+        init: stub_init,
+        deinit: stub_deinit,
+        get_factory: stub_get_factory,
+    };
+    const FAKE_PLUGIN: ClapPlugin = ClapPlugin {
+        desc: std::ptr::null(),
+        plugin_data: std::ptr::null_mut(),
+        init: stub_plugin_init,
+        destroy: stub_destroy,
+        activate: stub_activate,
+        deactivate: stub_void,
+        start_processing: stub_start,
+        stop_processing: stub_void,
+        reset: stub_void,
+        process: stub_process,
+        get_extension: stub_get_ext,
+        on_main_thread: stub_void,
+    };
+    static GUI_OK: ClapPluginGui = ClapPluginGui {
+        is_api_supported: gui_supported,
+        get_preferred_api: gui_preferred_api,
+        create: gui_create,
+        destroy: gui_destroy,
+        set_scale: gui_set_scale,
+        get_size: gui_get_size,
+        can_resize: gui_can_resize,
+        get_resize_hints: gui_resize_hints,
+        adjust_size: gui_adjust_size,
+        set_size: gui_set_size,
+        set_parent: gui_set_parent,
+        set_transient: gui_set_transient,
+        suggest_title: gui_suggest_title,
+        show: gui_show,
+        hide: gui_hide,
+    };
+    static GUI_REJECT: ClapPluginGui = ClapPluginGui {
+        is_api_supported: gui_unsupported,
+        get_preferred_api: gui_preferred_api,
+        create: gui_create,
+        destroy: gui_destroy,
+        set_scale: gui_set_scale,
+        get_size: gui_get_size,
+        can_resize: gui_can_resize,
+        get_resize_hints: gui_resize_hints,
+        adjust_size: gui_adjust_size,
+        set_size: gui_set_size,
+        set_parent: gui_set_parent,
+        set_transient: gui_set_transient,
+        suggest_title: gui_suggest_title,
+        show: gui_show,
+        hide: gui_hide,
+    };
+
+    fn fake_controller(gui: &'static ClapPluginGui) -> (ClapController, Arc<AtomicUsize>) {
+        let marker = Arc::new(AtomicUsize::new(0));
+        let host_state = Box::into_raw(Box::new(ClapHostState {
+            main_thread_tag: AtomicU64::new(0),
+            audio_thread_tag: AtomicU64::new(0),
+            processing_started: AtomicBool::new(false),
+            callback_requested: AtomicBool::new(false),
+            flush_requested: AtomicBool::new(false),
+            timers: Mutex::default(),
+            callbacks: Mutex::default(),
+        }));
+        let host = host_boxed(host_state);
+        let plugin = Box::into_raw(Box::new(FAKE_PLUGIN));
+        let core = Arc::new(ClapCore {
+            _module: Arc::new(ClapModule {
+                _module: crate::module::test_shared_module(),
+                entry: &FAKE_ENTRY,
+            }),
+            plugin,
+            _host: host,
+            host_state,
+        });
+        let (ui_to_rt, _) = RingBuffer::new(4);
+        let (_, rt_to_ui) = RingBuffer::new(4);
+        let controller = ClapController {
+            descriptor: PluginDescriptor {
+                format: PluginFormat::Clap,
+                path: Path::new("fake.clap").to_path_buf(),
+                id: "com.example.fake".into(),
+                name: "Fake".into(),
+                vendor: String::new(),
+                version: String::new(),
+                input_channels: 2,
+                output_channels: 2,
+                is_synth: false,
+                has_editor: true,
+                categories: Vec::new(),
+                buses: PluginBusLayout::default(),
+            },
+            parameters: Vec::new(),
+            core,
+            state_ext: None,
+            gui_ext: Some(gui),
+            timer_ext: None,
+            params_ext: None,
+            ui_to_rt,
+            rt_to_ui,
+            dirty: Arc::new(AtomicBool::new(false)),
+            editor_created: false,
+            editor_open: false,
+            _not_send: PhantomData,
+        };
+        (controller, marker)
+    }
+
+    #[test]
+    fn open_editor_reopen_keeps_new_callbacks_and_failure_clears_callbacks() {
+        let (mut controller, marker) = fake_controller(&GUI_OK);
+        let parent = RawWindowHandle(std::ptr::null_mut());
+        controller
+            .open_editor(
+                parent,
+                1.0,
+                Arc::new(TaggedCallbacks(1, Arc::clone(&marker))),
+            )
+            .expect("first open succeeds");
+        controller
+            .open_editor(
+                parent,
+                1.0,
+                Arc::new(TaggedCallbacks(2, Arc::clone(&marker))),
+            )
+            .expect("re-open succeeds");
+        let cb = unsafe { &*controller.core.host_state }
+            .callbacks
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("re-open must keep the new callbacks");
+        cb.mark_dirty();
+        assert_eq!(marker.load(Ordering::Acquire), 2);
+
+        // Failure path must clear callbacks instead of leaving stale ones installed.
+        let (mut failing, marker) = fake_controller(&GUI_REJECT);
+        assert!(
+            failing
+                .open_editor(
+                    parent,
+                    1.0,
+                    Arc::new(TaggedCallbacks(3, Arc::clone(&marker))),
+                )
+                .is_err()
+        );
+        assert!(
+            unsafe { &*failing.core.host_state }
+                .callbacks
+                .lock()
+                .unwrap()
+                .is_none(),
+            "failed open_editor must clear callbacks"
+        );
     }
 }

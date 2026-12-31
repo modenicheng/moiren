@@ -77,7 +77,37 @@ fn vst3_module_init(library: &Library) -> Result<Option<unsafe extern "C" fn()>,
     }
 }
 
-fn load_factory(path: &Path) -> Result<(Arc<SharedModule>, *mut IPluginFactory), PluginError> {
+/// Owns one `IPluginFactory` reference acquired from `GetPluginFactory` and
+/// keeps its backing module mapped until after `IPluginFactory::release`.
+pub(crate) struct FactoryHandle {
+    factory: *mut IPluginFactory,
+    /// Dropped *after* `Drop::drop` releases `self.factory`, keeping the DLL
+    /// vtable mapped throughout the release call.
+    _module: Arc<SharedModule>,
+}
+
+impl FactoryHandle {
+    pub(crate) fn as_ptr(&self) -> *mut IPluginFactory {
+        self.factory
+    }
+
+    pub(crate) fn module(&self) -> &Arc<SharedModule> {
+        &self._module
+    }
+}
+
+impl Drop for FactoryHandle {
+    fn drop(&mut self) {
+        if !self.factory.is_null() {
+            // SAFETY: `self.factory` holds one reference returned by
+            // `GetPluginFactory`, and `self._module` keeps the library mapped
+            // until after this Drop body returns.
+            unsafe { IPluginFactory::release(self.factory) };
+        }
+    }
+}
+
+fn load_factory(path: &Path) -> Result<FactoryHandle, PluginError> {
     let module = acquire_module(path, vst3_module_init)?;
     // SAFETY: the symbol value is copied out; the module handle keeps the
     // library mapped, so the factory stays valid for the module's lifetime.
@@ -92,7 +122,10 @@ fn load_factory(path: &Path) -> Result<(Arc<SharedModule>, *mut IPluginFactory),
     if factory.is_null() {
         return Err(PluginError::Entry("GetPluginFactory returned null".into()));
     }
-    Ok((module, factory))
+    Ok(FactoryHandle {
+        factory,
+        _module: module,
+    })
 }
 
 fn cstr8(raw: &[std::os::raw::c_char]) -> String {
@@ -994,7 +1027,9 @@ fn instantiate_split_typed(
     max_block_frames: u32,
 ) -> Result<(Vst3Audio, Vst3Controller), PluginError> {
     // 1. Module loading.
-    let (module, factory) = load_factory(&source.path)?;
+    let factory_handle = load_factory(&source.path)?;
+    let module = Arc::clone(factory_handle.module());
+    let factory = factory_handle.as_ptr();
 
     // 2. COM lifecycle.
     let ComponentObjects {
@@ -1613,6 +1648,54 @@ mod tests {
                 "comp.release",
             ]
         );
+    }
+
+    #[test]
+    fn factory_handle_releases_com_factory_once_on_drop() {
+        unsafe extern "system" fn factory_release(_: *mut c_void) -> u32 {
+            record("factory.release");
+            0
+        }
+        unsafe extern "system" fn stub_factory_info(_: *mut IPluginFactory, _: *mut c_void) -> i32 {
+            K_NOT_IMPLEMENTED
+        }
+        unsafe extern "system" fn stub_count(_: *mut IPluginFactory) -> i32 {
+            0
+        }
+        unsafe extern "system" fn stub_class_info(
+            _: *mut IPluginFactory,
+            _: i32,
+            _: *mut PClassInfo,
+        ) -> i32 {
+            K_RESULT_FALSE
+        }
+        unsafe extern "system" fn stub_create(
+            _: *mut IPluginFactory,
+            _: *const std::os::raw::c_char,
+            _: *const std::os::raw::c_char,
+            _: *mut *mut c_void,
+        ) -> i32 {
+            K_RESULT_FALSE
+        }
+        static FACTORY_VTABLE: IPluginFactoryVtable = IPluginFactoryVtable {
+            query_interface: noop_qi,
+            add_ref: noop_add_ref,
+            release: factory_release,
+            get_factory_info: stub_factory_info,
+            count_classes: stub_count,
+            get_class_info: stub_class_info,
+            create_instance: stub_create,
+        };
+        take_log();
+        let mut factory = IPluginFactory {
+            vtable: &FACTORY_VTABLE,
+        };
+        let handle = FactoryHandle {
+            factory: &mut factory,
+            _module: crate::module::test_shared_module(),
+        };
+        drop(handle);
+        assert_eq!(take_log(), vec!["factory.release"]);
     }
 
     #[test]

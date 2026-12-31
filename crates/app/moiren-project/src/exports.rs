@@ -102,13 +102,12 @@ impl ProjectDocument {
     pub fn restore_graph(
         &self,
     ) -> Result<(LogicalGraph, Vec<GraphNodeState>, Vec<ExportIntent>), PersistenceError> {
-        self.validate()?;
-        let document = self
-            .graph
-            .as_ref()
-            .ok_or_else(|| PersistenceError::invalid("graph", "project has no graph"))?;
-        let (restored, nodes) = document.restore_with_ids()?;
-        let exports = self.restore_exports(&restored.graph, &restored.node_ids)?;
+        let restored = self.validate_with_restored()?;
+        let (document, (restored, exports)) = match (self.graph.as_ref(), restored) {
+            (Some(document), Some(pair)) => (document, pair),
+            _ => return Err(PersistenceError::invalid("graph", "project has no graph")),
+        };
+        let nodes = document.restore_nodes(&restored);
         Ok((restored.graph, nodes, exports))
     }
 }

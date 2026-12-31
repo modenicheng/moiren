@@ -113,9 +113,13 @@ impl WinBackend {
         shared: Arc<SharedHostState>,
     ) -> Result<(WinWake, Self), String> {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<WinWake, String>>(1);
+        let thread_guard = register_thread("moiren-plugin-ui", ThreadClass::Plugin);
         let handle = thread::Builder::new()
             .name("moiren-plugin-ui".into())
-            .spawn(move || run_sta_thread(rx, shared, ready_tx))
+            .spawn(move || {
+                thread_guard.enter();
+                run_sta_thread(rx, shared, ready_tx);
+            })
             .map_err(|e| format!("failed to spawn moiren-plugin-ui thread: {e}"))?;
         let wake = ready_rx
             .recv()
@@ -268,7 +272,6 @@ fn run_sta_thread(
     shared: Arc<SharedHostState>,
     ready: mpsc::SyncSender<Result<WinWake, String>>,
 ) {
-    let _thread_guard = register_thread("moiren-plugin-ui", ThreadClass::Plugin);
     // SAFETY: first OLE call on the dedicated plugin UI thread; None requests
     // the standard in-proc OLE initialization with no reserved pointer, and the
     // result is checked before the OleUninitialize guard is armed.
@@ -441,6 +444,7 @@ impl StaState {
             let close_node = self.pending_closes.borrow_mut().pop_front();
             if let Some(node) = close_node {
                 self.close_editor_window(node);
+                self.refresh_node_status(node);
                 continue;
             }
             if let Ok(cmd) = self.rx.try_recv() {
@@ -797,6 +801,166 @@ unsafe extern "system" fn cmd_wndproc(
     // SAFETY: every other message is forwarded unchanged for the valid command
     // window delivered by USER32 to this wndproc.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod status_and_thread_tests {
+    use super::*;
+    use moiren_plugins::{PluginDescriptor, PluginFormat, PluginParameterSpec};
+
+    struct FakeController {
+        open: bool,
+        descriptor: PluginDescriptor,
+    }
+
+    impl PluginController for FakeController {
+        fn descriptor(&self) -> &PluginDescriptor {
+            &self.descriptor
+        }
+        fn parameters(&self) -> &[PluginParameterSpec] {
+            &[]
+        }
+        fn has_editor(&self) -> bool {
+            true
+        }
+        fn is_editor_open(&self) -> bool {
+            self.open
+        }
+        fn open_editor(
+            &mut self,
+            _parent: RawWindowHandle,
+            _scale: f32,
+            _callbacks: Arc<dyn EditorHostCallbacks>,
+        ) -> Result<EditorSize, PluginError> {
+            self.open = true;
+            Ok(EditorSize {
+                width: 200,
+                height: 150,
+            })
+        }
+        fn close_editor(&mut self) {
+            self.open = false;
+        }
+        fn set_editor_scale(&mut self, _scale: f32) -> Result<Option<EditorSize>, PluginError> {
+            Ok(None)
+        }
+        fn resize_editor(&mut self, size: EditorSize) -> Result<EditorSize, PluginError> {
+            Ok(size)
+        }
+        fn idle(&mut self) {}
+        fn save_state(&self) -> Result<Option<Vec<u8>>, PluginError> {
+            Ok(None)
+        }
+        fn load_state(&mut self, _state: &[u8]) -> Result<(), PluginError> {
+            Ok(())
+        }
+        fn preset_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn select_preset(&mut self, _index: u32) -> Result<(), PluginError> {
+            Ok(())
+        }
+        fn parameter_value(&self, _id: u32) -> Result<Option<f64>, PluginError> {
+            Ok(None)
+        }
+        fn take_state_dirty(&mut self) -> bool {
+            false
+        }
+        fn reclaim_audio(&mut self, _audio: Box<dyn moiren_plugins::PluginInstance>) {}
+    }
+
+    #[test]
+    fn sta_thread_records_nonzero_tid() {
+        let (tx, rx) = mpsc::channel();
+        let shared = Arc::new(SharedHostState::default());
+        let (wake, backend) = WinBackend::spawn(rx, shared).expect("spawn plugin ui thread");
+        let rows: Vec<_> = moiren_threads::snapshot()
+            .into_iter()
+            .filter(|info| {
+                info.name == "moiren-plugin-ui" || info.name.starts_with("moiren-plugin-ui #")
+            })
+            .collect();
+        assert!(
+            !rows.is_empty(),
+            "moiren-plugin-ui thread row must be registered"
+        );
+        assert!(
+            rows.iter().any(|row| row.tid != 0),
+            "ThreadGuard::enter must record a real OS TID on moiren-plugin-ui: {rows:?}"
+        );
+        let _ = tx.send(UiCommand::Shutdown);
+        wake.wake();
+        backend.join();
+    }
+
+    #[test]
+    fn pending_close_refreshes_editor_open_status_immediately() {
+        let (_tx, rx) = mpsc::channel();
+        let shared = Arc::new(SharedHostState::default());
+        let sta = Rc::new(StaState {
+            rx,
+            shared: Arc::clone(&shared),
+            next_instance_id: Cell::new(2),
+            highest_req_id: Cell::new(None),
+            cancelled_reqs: RefCell::new(HashSet::new()),
+            deferred_cmds: RefCell::new(VecDeque::new()),
+            pending_user_resizes: RefCell::new(VecDeque::new()),
+            pending_dpi_changes: RefCell::new(VecDeque::new()),
+            pending_closes: RefCell::new(VecDeque::new()),
+            in_dispatch: Cell::new(false),
+            in_timer: Cell::new(false),
+            should_quit: Cell::new(false),
+            cmd_hwnd: Cell::new(HWND(std::ptr::null_mut())),
+            timer_active: Cell::new(false),
+            entries: RefCell::new(HashMap::new()),
+            active_by_node: RefCell::new(HashMap::new()),
+            windows: RefCell::new(HashMap::new()),
+        });
+        let node = moiren_core::graph::LogicalGraph::new()
+            .create_node(moiren_core::graph::NodeKind::Plugin, 2)
+            .unwrap();
+        let id = PluginInstanceId(1);
+        let dirty = Arc::new(AtomicBool::new(false));
+        let entry = HostedEntry {
+            node,
+            controller: Box::new(FakeController {
+                open: true,
+                descriptor: PluginDescriptor {
+                    format: PluginFormat::Clap,
+                    path: std::path::PathBuf::from("fake.clap"),
+                    id: "com.example.fake".into(),
+                    name: "Fake".into(),
+                    vendor: String::new(),
+                    version: String::new(),
+                    input_channels: 2,
+                    output_channels: 2,
+                    is_synth: false,
+                    has_editor: true,
+                    categories: Vec::new(),
+                    buses: Default::default(),
+                },
+            }),
+            callbacks: Arc::new(HostCallbacks {
+                wake: WinWake(0),
+                resize: Mutex::new(None),
+                dirty: Arc::clone(&dirty),
+            }),
+            dirty,
+            dirty_deadline: None,
+            last_error: None,
+        };
+        sta.active_by_node.borrow_mut().insert(node, id);
+        sta.entries.borrow_mut().insert(id, entry);
+        sta.refresh_node_status(node);
+        assert!(shared.statuses.lock().unwrap()[&node].editor_open);
+
+        sta.pending_closes.borrow_mut().push_back(node);
+        sta.drain_after_dispatch();
+        assert!(
+            !shared.statuses.lock().unwrap()[&node].editor_open,
+            "WM_CLOSE via pending_closes must immediately clear editor_open"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -205,7 +205,7 @@ impl ServiceDriver for ManagedDriver {
             }
             AppRequest::SetGainPan { gain, pan } => {
                 if model::valid_gain_pan(gain, pan)
-                    && let Some((gain_node, pan_node)) = c.graph.preparation().gain_pan_nodes()
+                    && let Some((gain_node, pan_node)) = c.graph.gain_pan_nodes()
                 {
                     for edit in [
                         GraphEdit::SetGain {

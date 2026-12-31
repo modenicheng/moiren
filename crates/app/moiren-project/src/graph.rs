@@ -13,6 +13,21 @@ const MAX_PROJECT_NODES: usize = 4096;
 const MAX_PROJECT_EDGES: usize = 32768;
 const MAX_PROJECT_PORTS: usize = 65536;
 
+#[cfg(test)]
+thread_local! {
+    static TO_GRAPH_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_to_graph_calls() {
+    TO_GRAPH_CALLS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn to_graph_calls() -> usize {
+    TO_GRAPH_CALLS.with(|count| count.get())
+}
+
 /// Document-local IDs permit restoring a graph exclusively through its public
 /// checked edits. Prepared engine addresses and runtime revisions are omitted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -203,6 +218,15 @@ impl GraphDocument {
         graph: &LogicalGraph,
         states: &[GraphNodeState],
     ) -> Result<Self, PersistenceError> {
+        let document = Self::from_parts_unchecked(graph, states)?;
+        document.to_graph()?;
+        Ok(document)
+    }
+
+    pub(super) fn from_parts_unchecked(
+        graph: &LogicalGraph,
+        states: &[GraphNodeState],
+    ) -> Result<Self, PersistenceError> {
         let ids: BTreeMap<_, _> = graph
             .nodes()
             .iter()
@@ -296,12 +320,12 @@ impl GraphDocument {
                 })
             })
             .collect::<Result<Vec<_>, PersistenceError>>()?;
-        let document = Self { nodes, edges };
-        document.to_graph()?;
-        Ok(document)
+        Ok(Self { nodes, edges })
     }
 
     pub fn to_graph(&self) -> Result<RestoredGraph, PersistenceError> {
+        #[cfg(test)]
+        TO_GRAPH_CALLS.with(|count| count.set(count.get() + 1));
         if self.nodes.len() > MAX_PROJECT_NODES || self.edges.len() > MAX_PROJECT_EDGES {
             return Err(PersistenceError::invalid(
                 "graph",
@@ -486,12 +510,8 @@ impl GraphDocument {
         Ok((restored.graph, nodes))
     }
 
-    pub(super) fn restore_with_ids(
-        &self,
-    ) -> Result<(RestoredGraph, Vec<GraphNodeState>), PersistenceError> {
-        let restored = self.to_graph()?;
-        let nodes = self
-            .nodes
+    pub(super) fn restore_nodes(&self, restored: &RestoredGraph) -> Vec<GraphNodeState> {
+        self.nodes
             .iter()
             .map(|node| GraphNodeState {
                 id: restored.node_ids[&node.id],
@@ -509,7 +529,14 @@ impl GraphDocument {
                 plugin: node.plugin.clone(),
                 media: node.media_state(),
             })
-            .collect();
+            .collect()
+    }
+
+    pub(super) fn restore_with_ids(
+        &self,
+    ) -> Result<(RestoredGraph, Vec<GraphNodeState>), PersistenceError> {
+        let restored = self.to_graph()?;
+        let nodes = self.restore_nodes(&restored);
         Ok((restored, nodes))
     }
 }
