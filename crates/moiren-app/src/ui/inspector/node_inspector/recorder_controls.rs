@@ -78,7 +78,7 @@ fn recorder_flac_controls(shell: &StudioShell, this: &Entity<StudioShell>) -> St
         .child(
             div()
                 .id("recorder-flac-level-hint")
-                .text_size(px(theme::TEXT_SM))
+                .text_role(theme::TextRole::Label)
                 .text_color(theme::fg::SECONDARY)
                 .child(t!("0 is fastest, 8 is smallest.").to_owned()),
         )
@@ -182,7 +182,7 @@ fn recorder_mp3_controls(shell: &StudioShell, this: &Entity<StudioShell>) -> Sta
             section = section.child(
                 div()
                     .id("recorder-mp3-quality-hint")
-                    .text_size(px(theme::TEXT_SM))
+                    .text_role(theme::TextRole::Label)
                     .text_color(theme::fg::SECONDARY)
                     .child(t!("0 is best.").to_owned()),
             );
@@ -239,14 +239,12 @@ fn clock_row(id: &'static str, title: &str, secs: Option<u64>) -> impl IntoEleme
         .child(label(title.to_owned()))
         .child(
             div()
-                .text_size(px(theme::TEXT_SM))
+                .text_role(theme::TextRole::Value)
                 .text_color(if secs.is_some() {
                     theme::fg::PRIMARY
                 } else {
                     theme::fg::MUTED
                 })
-                .font_weight(FontWeight::SEMIBOLD)
-                .font_family(theme::FONT_MONO)
                 .child(recording_clock_text(secs)),
         )
 }
@@ -282,9 +280,9 @@ pub(super) fn controls(
             )
             .child(
                 div()
-                    .text_size(px(theme::TEXT_MD))
+                    .text_role(theme::TextRole::Body)
+                    .font_weight(FontWeight::BOLD)
                     .text_color(word)
-                    .font_weight(FontWeight::SEMIBOLD)
                     .child(recording_phase_text(phase)),
             ),
     );
@@ -455,7 +453,7 @@ pub(super) fn controls(
                 } else {
                     "recorder-flac-apply-hint"
                 })
-                .text_size(px(theme::TEXT_SM))
+                .text_role(theme::TextRole::Label)
                 .text_color(theme::fg::SECONDARY)
                 .child(t!("Applies to the next recording.").to_owned()),
         );

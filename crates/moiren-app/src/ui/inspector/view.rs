@@ -358,17 +358,39 @@ pub(crate) enum DangerTarget {
 pub(crate) const DANGER_DEAD_ZONE: Duration = Duration::from_millis(800);
 pub(crate) const DANGER_PATIENCE: Duration = Duration::from_secs(3);
 
+/// Two-step destructive confirmation state shared by the inspector's
+/// delete/disconnect actions and the media playlist's clear action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ArmedDanger {
-    pub(crate) target: DangerTarget,
+pub(crate) struct DangerConfirm<T> {
+    pub(crate) target: T,
     pub(crate) armed_at: Instant,
 }
 
-impl ArmedDanger {
+impl<T: Copy + Eq> DangerConfirm<T> {
+    /// Whether the arming has outlived [`DANGER_PATIENCE`] at `now`: an
+    /// expired arming counts as no confirmation at all.
     pub(crate) fn expired(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.armed_at) >= DANGER_PATIENCE
     }
+
+    /// Pure verdict for a press on `target` at `now`: a foreign or expired
+    /// confirmation re-arms, a live one waits out [`DANGER_DEAD_ZONE`] before
+    /// confirming.
+    pub(crate) fn press(armed: Option<Self>, target: T, now: Instant) -> DangerPress {
+        let Some(armed) = armed.filter(|armed| !armed.expired(now)) else {
+            return DangerPress::Arm;
+        };
+        if armed.target != target {
+            return DangerPress::Arm;
+        }
+        if now.saturating_duration_since(armed.armed_at) < DANGER_DEAD_ZONE {
+            return DangerPress::DeadZone;
+        }
+        DangerPress::Confirm
+    }
 }
+
+pub(crate) type ArmedDanger = DangerConfirm<DangerTarget>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DangerPress {
@@ -382,16 +404,7 @@ pub(crate) fn danger_press(
     target: DangerTarget,
     now: Instant,
 ) -> DangerPress {
-    let Some(armed) = armed.filter(|armed| !armed.expired(now)) else {
-        return DangerPress::Arm;
-    };
-    if armed.target != target {
-        return DangerPress::Arm;
-    }
-    if now.saturating_duration_since(armed.armed_at) < DANGER_DEAD_ZONE {
-        return DangerPress::DeadZone;
-    }
-    DangerPress::Confirm
+    DangerConfirm::press(armed, target, now)
 }
 
 impl StudioShell {
@@ -505,7 +518,7 @@ pub(crate) struct InspectorView {
     pub(crate) section_focus: [FocusHandle; InspectorSection::COUNT],
     pub(crate) observation: Option<crate::ui::monitoring::ObservationSnapshot>,
     pub(crate) observation_sampled: Option<(moiren_core::graph::NodeId, std::time::Instant)>,
-    pub(crate) danger: Option<ArmedDanger>,
+    pub(crate) danger: Option<DangerConfirm<DangerTarget>>,
 }
 
 impl InspectorView {

@@ -140,7 +140,7 @@ pub(super) fn spectrum_section(
             .flex()
             .items_center()
             .gap(px(theme::SPACE_1_5))
-            .text_size(px(theme::TEXT_XS))
+            .text_role(theme::TextRole::Label)
             .text_color(theme::fg::SECONDARY)
             .child(t!("FFT"))
             .child("·")

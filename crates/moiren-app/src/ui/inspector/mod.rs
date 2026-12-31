@@ -29,6 +29,9 @@ pub(crate) mod view;
 
 pub(crate) use node_inspector::inspector;
 pub(crate) use plots::{InspectorPlotFrame, InspectorPlotLayer, InspectorPlots};
+#[cfg(test)]
+pub(crate) use view::DANGER_DEAD_ZONE;
 #[cfg(all(test, feature = "gpui-test"))]
-pub(crate) use view::{ArmedDanger, DANGER_DEAD_ZONE, DANGER_PATIENCE, DangerPress, danger_press};
+pub(crate) use view::{ArmedDanger, danger_press};
+pub(crate) use view::{DANGER_PATIENCE, DangerConfirm, DangerPress};
 pub(crate) use view::{DangerTarget, InspectorSection, InspectorView};

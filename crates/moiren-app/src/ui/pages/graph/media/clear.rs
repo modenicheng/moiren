@@ -23,13 +23,17 @@ use moiren_core::graph::NodeId;
 
 use super::*;
 
+use crate::ui::inspector::{DANGER_PATIENCE, DangerConfirm, DangerPress};
+
 /// How long after arming a press is swallowed whole: no dispatch, and the
 /// arming time stands, so patience keeps running from the first click.
-pub(in crate::ui::pages::graph) const CLEAR_DEAD_ZONE: Duration = Duration::from_millis(800);
+#[cfg(test)]
+pub(in crate::ui::pages::graph) const CLEAR_DEAD_ZONE: Duration =
+    crate::ui::inspector::DANGER_DEAD_ZONE;
 
 /// How long an arming waits for its confirming press before it restores
 /// the default state on its own.
-pub(in crate::ui::pages::graph) const CLEAR_PATIENCE: Duration = Duration::from_secs(3);
+pub(in crate::ui::pages::graph) const CLEAR_PATIENCE: Duration = DANGER_PATIENCE;
 
 /// The armed clear confirmation: which card's which active playlist it
 /// waits on, and when it armed. `playlist` is the list's stable id
@@ -37,7 +41,8 @@ pub(in crate::ui::pages::graph) const CLEAR_PATIENCE: Duration = Duration::from_
 /// reorders, so switching the active list or moving lists around always
 /// re-points the confirmation instead of silently re-targeting it. The
 /// struct is nameable wherever the graph view state is held; its fields
-/// stay scoped to the graph page, which is where every reader lives.
+/// stay scoped to the graph page (and `media::live`), while its expiry and
+/// press verdict delegate to [`DangerConfirm`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) struct ClearConfirm {
     pub(in crate::ui) node: NodeId,
@@ -46,6 +51,13 @@ pub(in crate::ui) struct ClearConfirm {
 }
 
 impl ClearConfirm {
+    fn as_danger(self) -> DangerConfirm<(NodeId, u64)> {
+        DangerConfirm {
+            target: self.target(),
+            armed_at: self.armed_at,
+        }
+    }
+
     /// The target as a cached-panel key sees it: the card and the active list
     /// it waits on. The arming time stays off the key — an expired arming
     /// retires through the patience timer, whose `None` moves the key itself.
@@ -56,42 +68,19 @@ impl ClearConfirm {
     /// Whether the arming has outlived [`CLEAR_PATIENCE`] at `now`: an
     /// expired arming counts as no confirmation at all.
     pub(in crate::ui) fn expired(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.armed_at) >= CLEAR_PATIENCE
+        self.as_danger().expired(now)
     }
 }
 
-/// What a press on the clear action does against the confirmation state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::ui::pages::graph) enum ClearPress {
-    /// No live confirmation names this card and list: the press arms one.
-    Arm,
-    /// A live confirmation names this card and list, but the press falls
-    /// inside its dead zone: ignored, the arming time stands.
-    DeadZone,
-    /// Confirmed: the caller dispatches the clear and drops the state.
-    Confirm,
-}
-
 /// Pure: the verdict for a press on `node`'s active list `playlist` at
-/// `now`. A foreign confirmation (other card or other list) and an expired
-/// one both re-arm; a live one for the same target waits out the dead
-/// zone before it confirms.
+/// `now`. Delegates directly to [`DangerConfirm::press`].
 pub(in crate::ui::pages::graph) fn clear_press(
     confirm: Option<ClearConfirm>,
     node: NodeId,
     playlist: u64,
     now: Instant,
-) -> ClearPress {
-    let Some(confirm) = confirm.filter(|confirm| !confirm.expired(now)) else {
-        return ClearPress::Arm;
-    };
-    if confirm.node != node || confirm.playlist != playlist {
-        return ClearPress::Arm;
-    }
-    if now.saturating_duration_since(confirm.armed_at) < CLEAR_DEAD_ZONE {
-        return ClearPress::DeadZone;
-    }
-    ClearPress::Confirm
+) -> DangerPress {
+    DangerConfirm::press(confirm.map(ClearConfirm::as_danger), (node, playlist), now)
 }
 
 /// Arms a confirmation for `node`'s active list `playlist` and schedules
@@ -161,9 +150,9 @@ pub(in crate::ui) fn press(shell: &mut StudioShell, node: NodeId, cx: &mut Conte
     ) {
         // The dead zone swallows the press whole: no dispatch, no re-arm —
         // patience keeps running from the first click.
-        ClearPress::DeadZone => {}
-        ClearPress::Arm => arm(shell, node, playlist_id, cx),
-        ClearPress::Confirm => {
+        DangerPress::DeadZone => {}
+        DangerPress::Arm => arm(shell, node, playlist_id, cx),
+        DangerPress::Confirm => {
             shell.graph_view.media_clear_confirm = None;
             shell.state.update(cx, |state, _| {
                 state.dispatch(crate::service::AppRequest::EditGraph(
@@ -213,7 +202,9 @@ mod tests {
     // macro here, and a plain `#[test]` would then resolve through it to
     // the gpui runner macro instead of the built-in (media_live's tests
     // carry the same note).
-    use super::{CLEAR_DEAD_ZONE, CLEAR_PATIENCE, ClearConfirm, ClearPress, clear_press};
+    use super::{
+        CLEAR_DEAD_ZONE, CLEAR_PATIENCE, ClearConfirm, DangerPress as ClearPress, clear_press,
+    };
     use moiren_core::graph::{LogicalGraph, NodeId, NodeKind};
     use std::time::{Duration, Instant};
 
