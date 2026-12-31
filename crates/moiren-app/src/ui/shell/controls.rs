@@ -3,6 +3,7 @@ use moiren_i18n::t;
 
 use super::*;
 pub(crate) use crate::ui::inspector::InspectorSection;
+use crate::ui::widgets::layout::SectionTitle;
 // The kit's pure-visual layout primitives, forwarded so every shell and
 // page module that already spreads `controls::*` reaches them by name.
 pub(crate) use crate::ui::widgets::layout::{PopoverSurface, PropertyRow, status_item_skin};
@@ -20,8 +21,25 @@ pub(crate) fn heading(text: impl Into<SharedString>) -> Div {
     div().text_role(theme::TextRole::Heading).child(text.into())
 }
 
-/// A small status pill in the `LabelStrong` role over a soft tint of its
-/// color.
+/// Computes the opaque badge pill fill by compositing `theme::soft(color)`
+/// over [`theme::surface::PANEL`]. Keeping the pill opaque guarantees the same
+/// WCAG AA contrast (≥4.5:1) when a badge sits on a hovered `surface::RAISED`
+/// row or `surface::HOVER` control instead of washing out to 4.26:1.
+fn badge_bg(color: Hsla) -> Hsla {
+    let fg = color.to_rgb();
+    let bg = theme::surface::PANEL.to_rgb();
+    let a = theme::alpha::SOFT;
+    gpui_kit::Rgba {
+        r: fg.r * a + bg.r * (1. - a),
+        g: fg.g * a + bg.g * (1. - a),
+        b: fg.b * a + bg.b * (1. - a),
+        a: 1.,
+    }
+    .into()
+}
+
+/// A small status pill in the `LabelStrong` role over an opaque soft tint of
+/// its color so hover surfaces never degrade its text contrast.
 pub(crate) fn badge(text: impl Into<SharedString>, color: Hsla) -> Div {
     div()
         .flex_none()
@@ -30,7 +48,7 @@ pub(crate) fn badge(text: impl Into<SharedString>, color: Hsla) -> Div {
         // than the spacing grid's steps.
         .py(px(3.))
         .rounded(px(theme::RADIUS_SM))
-        .bg(theme::soft(color))
+        .bg(badge_bg(color))
         .text_color(color)
         .text_role(theme::TextRole::LabelStrong)
         .child(text.into())
@@ -108,6 +126,16 @@ pub(crate) fn inspector_section<E: IntoElement>(
     let open = shell.inspector.read(cx).section_open(section);
     let title = title.into();
     let this = cx.entity();
+    let mut header = SectionTitle::rail(title.clone())
+        .icon(section.icon())
+        .disclosure(open)
+        .fill();
+    if !open {
+        header = header.muted();
+    }
+    if let Some(text) = summary {
+        header = header.summary(text);
+    }
     div()
         .flex()
         .flex_col()
@@ -117,7 +145,7 @@ pub(crate) fn inspector_section<E: IntoElement>(
             base::Button::new(section.trigger_id())
                 .track_focus(shell.inspector.read(cx).section_focus(section))
                 .aria_expanded(open)
-                .accessibility_label(title.clone())
+                .accessibility_label(title)
                 .w_full()
                 .justify_between()
                 .gap(px(theme::SPACE_2))
@@ -136,26 +164,7 @@ pub(crate) fn inspector_section<E: IntoElement>(
                     s.bg(theme::surface::RAISED)
                         .text_color(theme::border::FOCUS)
                 })
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .text_color(theme::fg::SECONDARY)
-                        .child(section.icon().element()),
-                )
-                .child(div().flex_1().min_w_0().child(title))
-                .children(summary.map(|text| label(text).flex_none()))
-                .child(
-                    component::Icon::default()
-                        .path(if open {
-                            "icons/chevron-down.svg"
-                        } else {
-                            "icons/chevron-right.svg"
-                        })
-                        .size(px(theme::TEXT_SM))
-                        .text_color(theme::fg::SECONDARY)
-                        .flex_none(),
-                )
+                .child(header)
                 .on_click(move |_, _, cx| {
                     this.update(cx, |shell, cx| {
                         shell
@@ -526,6 +535,69 @@ mod tests {
                         .gpui_test_observe()
                         .child(inspector_caption("Caption")),
                 )
+        }
+    }
+
+    #[test]
+    fn badge_bg_keeps_aa_contrast_on_resting_and_hovered_rows() {
+        use super::badge_bg;
+
+        fn luminance(color: gpui_kit::Hsla) -> f32 {
+            let rgb = color.to_rgb();
+            let lin = |c: f32| {
+                if c <= 0.03928 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b)
+        }
+        fn contrast(fg: gpui_kit::Hsla, bg: gpui_kit::Hsla) -> f32 {
+            let (l1, l2) = (luminance(fg), luminance(bg));
+            (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+        }
+        fn composite(fg: gpui_kit::Hsla, bg: gpui_kit::Hsla) -> gpui_kit::Hsla {
+            let f = fg.to_rgb();
+            let b = bg.to_rgb();
+            gpui_kit::Rgba {
+                r: f.r * fg.a + b.r * (1. - fg.a),
+                g: f.g * fg.a + b.g * (1. - fg.a),
+                b: f.b * fg.a + b.b * (1. - fg.a),
+                a: 1.,
+            }
+            .into()
+        }
+
+        for (name, color) in [
+            ("fg::PRIMARY", theme::fg::PRIMARY),
+            ("fg::SECONDARY", theme::fg::SECONDARY),
+            ("fg::MUTED", theme::fg::MUTED),
+            ("status::SUCCESS", theme::status::SUCCESS),
+            ("status::INFO", theme::status::INFO),
+            ("status::WARNING", theme::status::WARNING),
+            ("status::DANGER", theme::status::DANGER),
+            ("border::FOCUS", theme::border::FOCUS),
+            ("signal::ACTIVE", theme::signal::ACTIVE),
+            ("state::PENDING", theme::state::PENDING),
+        ] {
+            let fill = badge_bg(color);
+            assert!(
+                (fill.a - 1.).abs() < f32::EPSILON,
+                "{name} badge fill must be opaque"
+            );
+            for (surface_name, surface) in [
+                ("PANEL", theme::surface::PANEL),
+                ("RAISED", theme::surface::RAISED),
+                ("HOVER", theme::surface::HOVER),
+            ] {
+                let effective = composite(fill, surface);
+                let ratio = contrast(color, effective);
+                assert!(
+                    ratio >= 4.5,
+                    "{name} badge contrast on {surface_name} = {ratio:.2}:1 (< 4.5:1)"
+                );
+            }
         }
     }
 

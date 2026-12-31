@@ -800,3 +800,85 @@ fn statusbar_summarizes_unlocated_errors_and_opens_the_fault_popover(
     });
     finish_service(runtime);
 }
+
+/// At the 940 px minimum window width, simultaneous left-hand status items
+/// (long master clock name, fault summary, autosave error and active plugin
+/// scan) must yield cleanly so the right readout group keeps its right margin
+/// and an opened status panel is not clipped by the bar.
+#[gpui_kit::test]
+fn statusbar_keeps_right_margin_at_940px_floor(cx: &mut gpui_kit::TestAppContext) {
+    use crate::service::{
+        GraphFault, GraphSubject, PluginScanId, PluginScanPhase, PluginScanProgress,
+        PluginScanSnapshot,
+    };
+    use crate::ui::shell::status::StatusItem;
+
+    let (view, cx, runtime) = test_shell(cx);
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            let mut snapshot = (*state.snapshot).clone();
+            let graph = std::sync::Arc::make_mut(&mut snapshot.graph);
+            if let Some(sink) = graph.nodes.iter_mut().find(|node| {
+                graph
+                    .graph
+                    .get_node(node.id)
+                    .is_ok_and(|raw| raw.kind() == moiren_core::graph::NodeKind::Sink)
+            }) {
+                sink.label = "Studio Reference Monitor Array Long Name".into();
+            }
+            graph.faults.push(GraphFault {
+                subject: GraphSubject::Graph,
+                cause: "Resumed without one node because its device is offline".into(),
+                hint: None,
+            });
+            snapshot.plugin_scan = PluginScanSnapshot {
+                id: Some(PluginScanId(1)),
+                phase: PluginScanPhase::Scanning,
+                progress: Some(PluginScanProgress {
+                    total_files: 12,
+                    settled_files: 4,
+                    cache_hits: 1,
+                    current_module: Some("Super Long Audio Plugin Bundle Name.vst3".into()),
+                }),
+                result: None,
+            };
+            state.snapshot = std::sync::Arc::new(snapshot);
+        });
+        shell.project_io.message =
+            Some(crate::ui::shell::project::ProjectMessage::AutoSaveFailed {
+                cause: "disk full".into(),
+            });
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(theme::WINDOW_MIN_WIDTH), px(600.)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let bar = window.find("engine-statusbar").bounds();
+        let format = window.find("statusbar-format").bounds();
+        assert!(
+            format.right() <= bar.right() - px(theme::SPACE_2) + px(0.5),
+            "rightmost status readout ({:?}) must preserve right margin inside bar ({:?})",
+            format.right(),
+            bar.right()
+        );
+        let xrun = window.find("statusbar-xrun").bounds();
+        let scan = window.find("statusbar-plugin-scan").bounds();
+        assert!(
+            scan.right() <= xrun.left() + px(0.5),
+            "left status group ({:?}) must not overlap right readouts ({:?})",
+            scan.right(),
+            xrun.left()
+        );
+    });
+    view.update(cx, |shell, cx| {
+        shell.chrome.status_popup = Some(StatusItem::Clock);
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let panel = window.find(StatusItem::Clock.panel_id());
+        assert!(panel.visible(), "hover panel stays unclipped above the bar");
+        assert!(panel.bounds().top() >= px(0.));
+    });
+    finish_service(runtime);
+}

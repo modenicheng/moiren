@@ -353,10 +353,12 @@ fn anchor(
 ) -> AnyElement {
     let this = cx.entity();
     let open = shell.chrome.status_popup == Some(item);
+    let shrink = item == StatusItem::Clock;
     div()
         .relative()
         .flex()
-        .flex_none()
+        .when(shrink, |el| el.flex_initial().min_w_0())
+        .when(!shrink, |el| el.flex_none())
         .h_full()
         .items_center()
         // Presses on the item or its panel stop here: the shell root's
@@ -368,6 +370,7 @@ fn anchor(
             // open / fill answers stay here, so the 150 / 220 / 140 ms state
             // machine keeps its geometry.
             status_item_skin(div().id(item.id()).text_color(text_color), open, fill)
+                .when(shrink, |el| el.max_w_full().min_w_0())
                 .when_some(accessibility, |el, label| el.aria_label(label))
                 .cursor_pointer()
                 .on_hover({
@@ -496,10 +499,7 @@ pub(super) fn plugin_scan_item(
             .rounded(px(theme::RADIUS_SM))
             .border_1()
             .border_color(theme::surface::TRANSPARENT)
-            .text_size(px(theme::TEXT_SM))
-            // Match the status anchors' default line box. The base button
-            // uses font-size line height, which can clip glyph descenders.
-            .line_height(phi())
+            .text_role(theme::TextRole::Label)
             .text_color(theme::fg::SECONDARY)
             .cursor_pointer()
             .hover(|style| style.bg(theme::surface::HOVER))
@@ -590,7 +590,7 @@ pub(super) fn clock_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyE
     let accessible = name.clone().unwrap_or_else(|| "—".to_string());
     let content = [
         glyph("icons/clock.svg", theme::fg::MUTED),
-        div().whitespace_nowrap().child(label).into_any_element(),
+        div().min_w_0().truncate().child(label).into_any_element(),
     ];
     anchor(
         shell,
@@ -744,7 +744,7 @@ fn source_tag(source: ReadoutSource) -> AnyElement {
     div()
         .flex_none()
         .whitespace_nowrap()
-        .text_size(px(theme::TEXT_CAPTION))
+        .text_role(theme::TextRole::LabelSm)
         .text_color(theme::fg::MUTED)
         .child(source.tag())
         .into_any_element()
@@ -767,7 +767,7 @@ pub(super) fn buffer_item(shell: &StudioShell, cx: &Context<StudioShell>) -> Any
         .gap(px(theme::SPACE_1_5))
         .h(px(ITEM_HEIGHT))
         .px(px(theme::SPACE_2))
-        .text_size(px(theme::TEXT_SM))
+        .text_role(theme::TextRole::Label)
         .text_color(theme::fg::SECONDARY)
         .aria_label(description)
         .tooltip(move |window, cx| component::tooltip::Tooltip::new(tip.clone()).build(window, cx))

@@ -365,6 +365,7 @@ pub(super) fn truncate_name(name: &str, limit: usize) -> String {
 pub(super) fn statusbar(shell: &StudioShell, cx: &Context<StudioShell>) -> Stateful<Div> {
     div()
         .id("engine-statusbar")
+        .w_full()
         .flex()
         .flex_none()
         .h(px(theme::STATUSBAR_HEIGHT))
@@ -376,10 +377,12 @@ pub(super) fn statusbar(shell: &StudioShell, cx: &Context<StudioShell>) -> State
         .border_t_1()
         .border_color(theme::border::DEFAULT)
         // Engine groups span the bar's height so the panels hang off its
-        // bottom edge. The fault and scan labels can yield to the readouts.
+        // bottom edge. The fault, scan and clock labels yield to the right
+        // readouts before the 940 px floor can exhaust the right margin.
         .child(
             div()
                 .flex()
+                .flex_1()
                 .h_full()
                 .items_center()
                 .gap(px(theme::SPACE_1))
@@ -462,8 +465,7 @@ fn fault_summary(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoEle
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(theme::TEXT_SM))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_role(theme::TextRole::LabelStrong)
                 .text_color(theme::status::DANGER)
                 .child(summary),
         )
@@ -503,8 +505,7 @@ fn autosave_error_summary(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(theme::TEXT_SM))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_role(theme::TextRole::LabelStrong)
                 .text_color(theme::status::DANGER)
                 .child(t!("Auto-save failed")),
         )

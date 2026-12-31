@@ -36,77 +36,6 @@ fn refined<E: Styled>(mut el: E, style: &StyleRefinement) -> E {
     el
 }
 
-// ─── Rail ───────────────────────────────────────────────────────────────────
-
-/// A panel's inner column: the left rail's inset ([`theme::RAIL_PAD`]) on
-/// both sides and one spacing step between the children. It paints nothing —
-/// no background, border, width spring or height — so the panel around it
-/// keeps its background, its border and its scroll ownership. Children that
-/// sit one step deeper (section titles and section bodies) inset to
-/// [`theme::RAIL_CONTENT`] themselves; the rail is the first step only.
-#[derive(IntoElement)]
-pub struct Rail {
-    inset: f32,
-    children: Vec<AnyElement>,
-    style: StyleRefinement,
-}
-
-impl Rail {
-    /// The panel rail: [`theme::RAIL_PAD`] inset, one spacing step between
-    /// children.
-    pub fn new() -> Self {
-        Self {
-            inset: theme::RAIL_PAD,
-            children: Vec::new(),
-            style: StyleRefinement::default(),
-        }
-    }
-    /// Overrides the inset.
-    pub fn inset(mut self, inset: f32) -> Self {
-        self.inset = inset;
-        self
-    }
-    pub fn child(mut self, child: impl IntoElement) -> Self {
-        self.children.push(child.into_any_element());
-        self
-    }
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: IntoElement,
-    {
-        self.children
-            .extend(children.into_iter().map(IntoElement::into_any_element));
-        self
-    }
-}
-
-impl Default for Rail {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Styled for Rail {
-    fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
-    }
-}
-
-impl RenderOnce for Rail {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let el = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .px(px(self.inset))
-            .gap(px(theme::SPACE_3))
-            .children(self.children);
-        refined(el, &self.style)
-    }
-}
-
 // ─── ReadingColumn ──────────────────────────────────────────────────────────
 
 /// The reading measure: a centered column at most [`theme::READING_COLUMN`]
@@ -419,6 +348,7 @@ impl RenderOnce for SectionTitle {
             })
             .child(
                 div()
+                    .when(self.fill, |title| title.flex_1())
                     .min_w_0()
                     .truncate()
                     .text_role(self.role())
