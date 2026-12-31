@@ -13,8 +13,7 @@ use crate::ui::presentation::plugins::{
 use crate::ui::shell::sidebar::{LibraryTab, PluginGroupMode};
 use crate::ui::state::UiFailure;
 use crate::ui::widgets::layout::SectionTitle;
-use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
-use gpui_kit::base::ScrollbarAxis;
+use crate::ui::widgets::overlay_scrollbar::notify_owner;
 use moiren_core::graph::{NodeId, NodeKind};
 use moiren_plugins::spec::{PluginBusLayout, PluginFormat};
 
@@ -345,26 +344,20 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         )
         .child(
             // The container scrolls inside the cached panel, so its offset
-            // rides LibraryKey.
-            scroll_region(
-                "scrollbar-node-library-scroll",
-                &shell.library.scroll,
-                ScrollbarAxis::Vertical,
-                div()
-                    .id("node-library-scroll")
-                    .w_full()
-                    .h_full()
-                    .px(px(theme::RAIL_PAD))
-                    .track_scroll(&shell.library.scroll)
-                    .restrict_scroll_to_axis()
-                    .overflow_y_scroll()
-                    .on_scroll_wheel(notify_owner(cx.entity()))
-                    .child(items)
-                    .child(session)
-                    .gpui_test_observe(),
-            )
-            .flex_1()
-            .min_h_0(),
+            // rides LibraryKey; the overlay scrollbar sits on `library_host`.
+            div()
+                .id("node-library-scroll")
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .px(px(theme::RAIL_PAD))
+                .track_scroll(&shell.library.scroll)
+                .restrict_scroll_to_axis()
+                .overflow_y_scroll()
+                .on_scroll_wheel(notify_owner(cx.entity()))
+                .child(items)
+                .child(session)
+                .gpui_test_observe(),
         )
         .child(
             div()
@@ -660,7 +653,6 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         let library = snapshot.plugins.clone();
         let selected_plugin = shell.library.selected_plugin.clone();
         let scroll = &shell.library.plugin_scroll;
-        let base_scroll = scroll.0.borrow().base_handle.clone();
         let list_this = this.clone();
         let list = uniform_list("plugin-browser-results", rows.len(), move |range, _, _| {
             range
@@ -886,18 +878,15 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .on_scroll_wheel(notify_owner(this.clone()))
         .size_full();
 
-        scroll_region(
-            "scrollbar-plugin-browser",
-            &base_scroll,
-            ScrollbarAxis::Vertical,
-            list,
-        )
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .px(px(theme::RAIL_PAD))
-        .py(px(theme::SPACE_1))
-        .into_any_element()
+        // The overlay scrollbar is mounted once on the outer `library_host`.
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px(px(theme::RAIL_PAD))
+            .py(px(theme::SPACE_1))
+            .child(list)
+            .into_any_element()
     };
 
     let unsupported_total = snapshot.plugins.unsupported().len();
@@ -1158,21 +1147,15 @@ pub(crate) fn library_rail(shell: &StudioShell, cx: &Context<StudioShell>) -> im
                 .gpui_test_observe(),
         );
     }
-    // The rail's outer chrome (width, right border) lives on the relative
-    // host so the bar overlay can pin there as the scroll container's
-    // sibling; the offset rides LibraryKey inside the cached panel.
-    scroll_region(
-        "scrollbar-library-rail-scroll",
-        &shell.library.rail_scroll,
-        ScrollbarAxis::Vertical,
-        rail.gpui_test_observe(),
-    )
-    .flex_none()
-    .w(px(theme::LIBRARY_RAIL_WIDTH))
-    .h_full()
-    .bg(theme::surface::PANEL)
-    .border_r_1()
-    .border_color(theme::border::HAIRLINE)
+    // The rail's outer chrome (width, right border) lives on the rail itself;
+    // the single overlay scrollbar is mounted on the outer `library_host`.
+    rail.flex_none()
+        .w(px(theme::LIBRARY_RAIL_WIDTH))
+        .h_full()
+        .bg(theme::surface::PANEL)
+        .border_r_1()
+        .border_color(theme::border::HAIRLINE)
+        .gpui_test_observe()
 }
 
 impl StudioShell {

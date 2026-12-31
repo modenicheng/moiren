@@ -442,3 +442,177 @@ fn ctrl_s_and_ctrl_o_stand_down_while_project_io_is_pending(cx: &mut gpui_kit::T
     view.update(cx, |shell, _| assert!(shell.project_io.busy));
     finish_service(runtime);
 }
+
+#[gpui_kit::test]
+fn open_plugin_browser_for_replace_switches_to_graph_plugins_tab(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, cx| {
+        window.resize(size(px(1440.), px(900.)));
+        window.render_frame(cx);
+    });
+    let node = view.update(cx, |shell, cx| {
+        shell.set_page(pages::Page::Mixer, cx);
+        shell.chrome.sidebar_open = false;
+        shell.library.tab = crate::ui::shell::sidebar::LibraryTab::Nodes;
+        shell.state.read(cx).snapshot.graph.graph.nodes()[0].id()
+    });
+    render(cx);
+    view.update(cx, |shell, cx| {
+        shell.open_plugin_browser_for_replace(node, cx);
+    });
+    render(cx);
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.presentation.workspace,
+            pages::WorkspaceView::Page(pages::Page::Graph)
+        );
+        assert!(shell.chrome.sidebar_open);
+        assert_eq!(
+            shell.library.tab,
+            crate::ui::shell::sidebar::LibraryTab::Plugins
+        );
+        assert_eq!(shell.library.replace_target, Some(node));
+    });
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn devices_escape_closes_value_menu_and_page_transitions_dismiss_overlays(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::ui::pages::settings::TestValueField as ValueField;
+    use crate::ui::shell::fault_popover::FaultPopover;
+    use crate::ui::shell::mixer::InputPopover;
+    use crate::ui::shell::settings::{Direction, Editor, StreamTarget, ValueMenu};
+    use gpui_kit::{Bounds, Entity};
+
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, cx| {
+        window.resize(size(px(1440.), px(900.)));
+        window.render_frame(cx);
+    });
+    let menu = ValueMenu {
+        editor: Editor::Device,
+        target: StreamTarget {
+            direction: Direction::Output,
+            device: None,
+        },
+        field: ValueField::StreamRate,
+        at: point(px(120.), px(120.)),
+    };
+    let anchor = Bounds {
+        origin: point(px(10.), px(10.)),
+        size: size(px(10.), px(10.)),
+    };
+    let node = view.read_with(cx, |shell, cx| {
+        shell.state.read(cx).snapshot.graph.graph.nodes()[0].id()
+    });
+    view.update(cx, |shell, cx| {
+        shell.set_page(pages::Page::Devices, cx);
+        shell.settings.menu = Some(menu.clone());
+        cx.notify();
+    });
+    render(cx);
+    cx.update(|window, cx| {
+        let focus = view.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.simulate_keystrokes("escape");
+    render(cx);
+    view.read_with(cx, |shell, _| {
+        assert!(
+            shell.settings.menu.is_none(),
+            "Escape on Devices must dismiss the ValueMenu"
+        );
+    });
+
+    let arm_overlays = |view: &Entity<StudioShell>, cx: &mut gpui_kit::VisualTestContext| {
+        view.update(cx, |shell, cx| {
+            shell.chrome.project_menu = true;
+            shell.chrome.fault_popover = Some(FaultPopover { node: None, anchor });
+            shell.graph_view.context_menu =
+                Some(pages::graph::ContextMenu::Background { at: (10., 10.) });
+            shell.settings.menu = Some(menu.clone());
+            shell.mixer.presentation.input_popover = Some(InputPopover { node, anchor });
+            cx.notify();
+        });
+    };
+    let assert_cleared = |view: &Entity<StudioShell>, cx: &mut gpui_kit::VisualTestContext| {
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.chrome.project_menu);
+            assert!(shell.chrome.fault_popover.is_none());
+            assert!(shell.graph_view.context_menu.is_none());
+            assert!(shell.settings.menu.is_none());
+            assert!(shell.mixer.presentation.input_popover.is_none());
+        });
+    };
+
+    arm_overlays(&view, cx);
+    view.update(cx, |shell, cx| shell.set_page(pages::Page::Mixer, cx));
+    assert_cleared(&view, cx);
+
+    arm_overlays(&view, cx);
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| shell.open_settings(window, cx));
+    });
+    assert_cleared(&view, cx);
+
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn hidden_typing_handle_releases_shell_shortcuts(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::Focusable;
+
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|_, cx| bind_shell_shortcuts(cx));
+    cx.update(|window, cx| {
+        window.resize(size(px(1440.), px(900.)));
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    let search = view.read_with(cx, |shell, cx| {
+        shell.graph_view.node_search.read(cx).focus_handle(cx)
+    });
+    // Focus `node_search`, then collapse the sidebar: the hidden handle must
+    // no longer swallow `ctrl-2`.
+    cx.update(|window, cx| window.focus(&search, cx));
+    view.update(cx, |shell, cx| {
+        shell.chrome.sidebar_open = false;
+        shell.library.tab = crate::ui::shell::sidebar::LibraryTab::Nodes;
+        cx.notify();
+    });
+    render(cx);
+    cx.simulate_keystrokes("ctrl-2");
+    render(cx);
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.presentation.workspace,
+            pages::WorkspaceView::Page(pages::Page::Mixer),
+            "collapsed node_search must not swallow ctrl-2"
+        );
+    });
+
+    // Switch back to Graph with sidebar open on the Plugins tab: the hidden
+    // `node_search` handle must still yield `ctrl-2`.
+    view.update(cx, |shell, cx| {
+        shell.set_page(pages::Page::Graph, cx);
+        shell.chrome.sidebar_open = true;
+        shell.library.tab = crate::ui::shell::sidebar::LibraryTab::Plugins;
+        cx.notify();
+    });
+    render(cx);
+    cx.update(|window, cx| window.focus(&search, cx));
+    cx.simulate_keystrokes("ctrl-2");
+    render(cx);
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.presentation.workspace,
+            pages::WorkspaceView::Page(pages::Page::Mixer),
+            "node_search hidden behind the Plugins tab must not swallow ctrl-2"
+        );
+    });
+    finish_service(runtime);
+}

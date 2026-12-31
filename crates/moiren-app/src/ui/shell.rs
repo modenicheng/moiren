@@ -368,7 +368,7 @@ impl StudioShell {
         }
         self.presentation.workspace = WorkspaceView::Page(page);
         self.window_state.workspace = desktop::workspace(page);
-        self.chrome.project_menu = false;
+        self.dismiss_overlays(cx);
         #[cfg(feature = "gpui-test")]
         if let Some(cell) = &self.test_page {
             cell.update(cx, |cell, _| cell.page = page);
@@ -574,6 +574,7 @@ impl Render for StudioShell {
             .key_context(SHELL_KEY_CONTEXT)
             .when(
                 self.inline_editor_open(cx)
+                    || self.settings.menu.is_some()
                     || self.inspector.read(cx).dials.eq_expanded.is_some()
                     || (matches!(
                         self.presentation.workspace,
@@ -586,8 +587,14 @@ impl Render for StudioShell {
                         if event.keystroke.key == "escape" {
                             // Escape cancels an open inline numeric editor —
                             // valid or refused — without committing, before
-                            // restoring EQ or clearing canvas selection.
+                            // closing a value menu, restoring EQ, or clearing
+                            // canvas selection.
                             if shell.cancel_open_entries(cx) {
+                                cx.notify();
+                                cx.stop_propagation();
+                                return;
+                            }
+                            if shell.settings.menu.take().is_some() {
                                 cx.notify();
                                 cx.stop_propagation();
                                 return;
@@ -648,7 +655,7 @@ impl Render for StudioShell {
                     WorkspaceView::Settings { .. } => row.child(settings::mount(self, window)),
                     WorkspaceView::Page(page) => row
                         .child(match page {
-                            Page::Graph => graph::page::mount(self, &cx.entity()),
+                            Page::Graph => graph::page::mount(self, window, cx),
                             Page::Mixer => mixer::page::page(self, window, cx),
                             Page::Matrix => matrix::page(self, cx),
                             Page::Devices => devices::mount(self, window, cx),
@@ -831,11 +838,29 @@ impl StudioShell {
             .chain(self.inspector.read(cx).dials.slots.values())
     }
 
+    /// Closes transient menus and popovers when switching pages or entering Settings.
+    pub(crate) fn dismiss_overlays(&mut self, cx: &mut Context<Self>) {
+        self.chrome.project_menu = false;
+        self.chrome.fault_popover = None;
+        self.graph_view.context_menu = None;
+        self.graph_view.binding_menu = None;
+        self.graph_view.playlist_menu = None;
+        self.settings.menu = None;
+        self.mixer.presentation.input_popover = None;
+        self.status_dismiss_outside(cx);
+    }
+
     pub(crate) fn open_plugin_browser_for_replace(
         &mut self,
         node: moiren_core::graph::NodeId,
         cx: &mut Context<Self>,
     ) {
+        if !matches!(
+            self.presentation.workspace,
+            WorkspaceView::Page(Page::Graph)
+        ) {
+            self.set_page(Page::Graph, cx);
+        }
         self.chrome.sidebar_open = true;
         if self.chrome.compact {
             self.chrome.inspector_open = false;
@@ -901,14 +926,76 @@ impl StudioShell {
         cx.notify();
     }
 
+    /// True when `focused` belongs to a known text input that is currently
+    /// collapsed or on an unmounted page/tab, so it must not swallow shell
+    /// shortcuts or block focus recovery.
+    fn typing_handle_is_hidden(&self, focused: &FocusHandle, cx: &App) -> bool {
+        let on_graph = matches!(
+            self.presentation.workspace,
+            WorkspaceView::Page(Page::Graph)
+        );
+        let on_devices = matches!(
+            self.presentation.workspace,
+            WorkspaceView::Page(Page::Devices)
+        );
+        let on_settings = self.presentation.workspace.is_settings();
+        if self.graph_view.node_search.read(cx).focus_handle(cx) == *focused {
+            return !on_graph
+                || !self.chrome.sidebar_open
+                || self.library.tab != sidebar::LibraryTab::Nodes;
+        }
+        if self.library.plugin_search.read(cx).focus_handle(cx) == *focused {
+            return !on_graph
+                || !self.chrome.sidebar_open
+                || self.library.tab != sidebar::LibraryTab::Plugins;
+        }
+        if self.settings.plugins.search.read(cx).focus_handle(cx) == *focused
+            || self
+                .settings
+                .editor
+                .buffer_inputs
+                .globals()
+                .iter()
+                .any(|input| input.read(cx).focus_handle(cx) == *focused)
+        {
+            return !on_settings;
+        }
+        if self
+            .settings
+            .editor
+            .buffer_inputs
+            .device()
+            .read(cx)
+            .focus_handle(cx)
+            == *focused
+            || self
+                .devices
+                .export_controls
+                .input_entities()
+                .iter()
+                .any(|input| input.read(cx).focus_handle(cx) == *focused)
+        {
+            return !on_devices;
+        }
+        let inspector = self.inspector.read(cx);
+        if inspector.node_name.read(cx).focus_handle(cx) == *focused
+            || inspector.media_playlist_name.read(cx).focus_handle(cx) == *focused
+            || inspector.dials.input.read(cx).focus_handle(cx) == *focused
+        {
+            return on_settings || !self.chrome.inspector_open;
+        }
+        false
+    }
+
     /// Whether a text field anywhere in the shell owns the keyboard and the
     /// shell-level shortcuts (undo, workspace switching, the settings
     /// toggle, the project file trio) must stand down — the same
-    /// [`Self::typing_focus`] set the undo journal guards.
+    /// [`Self::typing_focus`] set the undo journal guards, minus handles
+    /// hidden by collapsed panels or switched pages/tabs.
     fn typing_keeps_the_keyboard(&self, window: &Window, cx: &App) -> bool {
-        window
-            .focused(cx)
-            .is_some_and(|focused| self.typing_focus(&focused, cx))
+        window.focused(cx).is_some_and(|focused| {
+            self.typing_focus(&focused, cx) && !self.typing_handle_is_hidden(&focused, cx)
+        })
     }
 
     /// Ctrl+1…4: the keyboard form of a workspace tab click. The transition
@@ -949,7 +1036,7 @@ impl StudioShell {
         }
         let focused = window.focused(cx);
         let editor_focused = focused.is_some_and(|focused| {
-            self.typing_focus(&focused, cx)
+            (self.typing_focus(&focused, cx) && !self.typing_handle_is_hidden(&focused, cx))
                 || (self.chrome.inspector_open && {
                     let inspector = self.inspector.read(cx);
                     inspector.rename_focus == focused || inspector.section_focus.contains(&focused)
@@ -989,7 +1076,7 @@ impl StudioShell {
             return;
         }
         let editor_focused = focused.is_some_and(|focused| {
-            self.typing_focus(&focused, cx)
+            (self.typing_focus(&focused, cx) && !self.typing_handle_is_hidden(&focused, cx))
                 || (self.chrome.inspector_open && {
                     let inspector = self.inspector.read(cx);
                     inspector.rename_focus == focused || inspector.section_focus.contains(&focused)

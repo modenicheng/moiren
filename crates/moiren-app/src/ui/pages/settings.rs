@@ -31,6 +31,8 @@ use fields::{choices, rate_title, row_with_note, rows, segmented, select_trigger
 pub(crate) use fields::{footer, row, stream_editor};
 pub(crate) use licenses::LicenseSettingsState;
 use menu::ValueField;
+#[cfg(all(test, feature = "gpui-test"))]
+pub(crate) use menu::ValueField as TestValueField;
 pub(crate) use menu::{ValueMenu, menu_overlay};
 #[cfg(all(test, feature = "gpui-test"))]
 pub(crate) use model::DraftFeedback;

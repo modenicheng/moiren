@@ -98,8 +98,10 @@ fn menu_items(shell: &StudioShell, menu: &ValueMenu) -> Vec<MenuItem> {
 /// The shell-root overlay behind an open [`ValueMenu`]: an occluding page
 /// that closes the menu on any press outside the menu subtree (the menu
 /// claims its own presses) and swallows the rest so the cached settings
-/// page and the workspace underneath never see the click. Escape is not
-/// wired here — the settings page peels the value menu first, then itself.
+/// page and the workspace underneath never see the click. Escape closes
+/// the menu here when hosted outside Settings (e.g. Devices override); on
+/// Settings, the page's own Escape handler peels the menu first and stops
+/// propagation before Settings itself closes.
 pub(crate) fn menu_overlay(
     shell: &StudioShell,
     window: &Window,
@@ -161,7 +163,7 @@ pub(crate) fn menu_overlay(
     );
     occluding_page(
         "settings-menu-page",
-        false,
+        true,
         move |cx| {
             dismiss.update(cx, |shell, cx| {
                 shell.settings.menu = None;

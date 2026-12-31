@@ -675,4 +675,40 @@ fn mixer_strip_hover_tracks_the_strip_for_the_fault_banner(cx: &mut TestAppConte
     finish_service(runtime);
 }
 
+#[gpui_kit::test]
+fn compact_mixer_dock_clamps_to_docked_strip_width(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1024.), px(720.)));
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
+        shell.chrome.inspector_open = false;
+        shell.chrome.compact = true;
+        shell.mixer.presentation.dock_width = 360.;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    crate::ui::shell::test_harness::settle_panels(cx);
+    let dock_count = view.read_with(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .filter(|node| matches!(node.kind(), NodeKind::Bus | NodeKind::Sink))
+            .count()
+            .max(1)
+    });
+    let expected =
+        (dock_count as f32 * crate::ui::shell::mixer::MixerPresentation::STRIP_WIDTH).min(360.);
+    let width = cx.update(|window, _| f32::from(window.find("mixer-dock").bounds().size.width));
+    assert!(
+        (width - expected).abs() < 0.5,
+        "compact dock width {width} must clamp to {expected} for {dock_count} docked strip(s)"
+    );
+    finish_service(runtime);
+}
+
 // --- The reworked I/O block --------------------------------------------------

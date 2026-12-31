@@ -115,7 +115,6 @@ pub(crate) struct ControlsKey {
     // pointer report.
     guides: crate::ui::pages::graph::graph_canvas::DragGuides,
     hand_tool: bool,
-    sidebar_open: bool,
     compact: bool,
     language: crate::i18n::UiLanguage,
 }
@@ -155,7 +154,6 @@ impl ControlsKey {
                 .map(|gesture| (gesture.node, gesture.from)),
             guides: shell.graph_gestures.drag_guides.unwrap_or_default(),
             hand_tool: shell.graph_gestures.hand_tool,
-            sidebar_open: shell.chrome.sidebar_open,
             compact: shell.chrome.compact,
             language: shell.preferences.values.language,
         }
@@ -195,14 +193,12 @@ impl CachedPanel for GraphPanel {
 
     fn observe_nested(
         &self,
-        shell: &Entity<StudioShell>,
-        cx: &mut Context<PanelHost<Self>>,
+        _shell: &Entity<StudioShell>,
+        _cx: &mut Context<PanelHost<Self>>,
     ) -> Vec<Subscription> {
-        // The library's search input is a model entity nested in this cached
-        // tree; its notifications cannot invalidate the cached ancestor by
-        // themselves, so typing must re-render through an explicit observer.
-        let search = shell.read_with(cx, |shell, _| shell.graph_view.node_search.clone());
-        vec![cx.observe(&search, |host, _, cx| host.notify_nested(cx))]
+        // The library host (and its search inputs) is mounted outside this
+        // cached panel and observed by `LibraryPanel::observe_nested`.
+        Vec::new()
     }
 }
 
@@ -409,29 +405,53 @@ pub(in crate::ui) struct LiveReaderHandles {
     pub(in crate::ui) spectrum: Rc<crate::ui::pages::graph::graph_canvas_view::NodeSpectrumFn>,
 }
 
-pub(crate) fn mount(shell: &StudioShell, this: &Entity<StudioShell>) -> AnyElement {
+pub(crate) fn mount(shell: &StudioShell, window: &Window, cx: &Context<StudioShell>) -> AnyElement {
+    let this = cx.entity();
     let controls = shell
         .graph_view
         .controls
         .clone()
         .cached(StyleRefinement::default().size_full())
         .into_any_element();
-    div()
+    let canvas_host = div()
         .relative()
         .flex()
         .flex_1()
         .min_h_0()
         .min_w_0()
+        .overflow_hidden()
         .child(controls)
         .child(shell.graph_view.meter_frame.clone())
         // Keep interactive scrollbars outside the cached canvas and above its
         // live row paint. Prepaint uses the just-published canvas geometry.
-        .child(super::virtual_apps::scrollbars(shell, this))
-        .child(super::media::scrollbar::scrollbars(shell, this))
+        .child(super::virtual_apps::scrollbars(shell, &this))
+        .child(super::media::scrollbar::scrollbars(shell, &this))
         // The media card's managed tooltips: an empty overlay renders an
         // empty div, so it takes no room until a bubble is up; its deferred
         // bubble draws at the window layer, above every card.
-        .child(shell.graph_view.media_tooltip_overlay.clone())
+        .child(shell.graph_view.media_tooltip_overlay.clone());
+
+    div()
+        .id("graph-page")
+        .size_full()
+        .flex()
+        .min_h_0()
+        .min_w_0()
+        .overflow_hidden()
+        .child(
+            // Row-reversed so the canvas leads the DOM: gpui has no z-index,
+            // and the library's protruding handle must paint above the canvas.
+            div()
+                .relative()
+                .flex()
+                .flex_row_reverse()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(canvas_host)
+                .child(sidebar::library_host(shell, window, cx)),
+        )
+        .gpui_test_observe()
         .into_any_element()
 }
 
