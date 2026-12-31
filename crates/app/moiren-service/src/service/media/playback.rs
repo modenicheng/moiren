@@ -194,6 +194,24 @@ impl PlaybackLines {
             .collect()
     }
 
+    /// Allocation-free equality check against the last published runtime view.
+    pub fn runtime_matches(&self, published: &[MediaSnapshot]) -> bool {
+        self.lines.len() == published.len()
+            && self
+                .lines
+                .iter()
+                .zip(published)
+                .all(|((&node, line), snap)| {
+                    snap.node == node
+                        && snap.phase == line.phase
+                        && snap.current == line.current
+                        && snap.position_ms == line.position_ms
+                        && snap.duration_ms == line.duration_ms
+                        && snap.underruns == line.underruns
+                        && snap.error == line.error
+                })
+    }
+
     /// One user transport action: move the line and return the command the
     /// wiring must execute; `None` means there is nothing for the engine to
     /// do. Any action that needs the engine fails the line with

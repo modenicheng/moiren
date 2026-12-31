@@ -534,11 +534,15 @@ impl GraphPreparation {
             .find(|export| export.binding == Some(node))
     }
     pub fn gain_pan_nodes(&self) -> Option<(NodeId, NodeId)> {
-        Some((
-            primary_node_of(&self.graph, NodeKind::Gain)?.id(),
-            primary_node_of(&self.graph, NodeKind::Pan)?.id(),
-        ))
+        gain_pan_nodes(&self.graph)
     }
+}
+
+pub(super) fn gain_pan_nodes(graph: &moiren_core::graph::LogicalGraph) -> Option<(NodeId, NodeId)> {
+    Some((
+        primary_node_of(graph, NodeKind::Gain)?.id(),
+        primary_node_of(graph, NodeKind::Pan)?.id(),
+    ))
 }
 
 pub(in crate::service) fn plugin_entry<'a>(

@@ -1270,3 +1270,28 @@ fn selection_tracks_the_playing_track_and_falls_back_to_the_selection() {
         "stopping keeps the last track selected"
     );
 }
+
+#[test]
+fn runtime_matches_agrees_with_runtime_without_allocating() {
+    let (snapshot, node) = snapshot_with_tracks(2);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    let published = lines.runtime();
+    assert!(lines.runtime_matches(&published));
+    assert!(!lines.runtime_matches(&[]));
+
+    let mut modified = published.clone();
+    modified[0].position_ms += 250;
+    assert!(!lines.runtime_matches(&modified));
+
+    let mut modified = published.clone();
+    modified[0].underruns += 1;
+    assert!(!lines.runtime_matches(&modified));
+
+    let mut modified = published;
+    modified[0].error = Some(MEDIA_FILE_UNREADABLE);
+    assert!(!lines.runtime_matches(&modified));
+
+    lines.action(node, MediaAction::Play, &snapshot, true);
+    assert!(lines.runtime_matches(&lines.runtime()));
+}

@@ -45,6 +45,53 @@ fn stream_open_failures(
 }
 
 #[cfg(windows)]
+fn is_device_absent_fault(fault: &GraphFault) -> bool {
+    fault.cause.starts_with("The device for this ") && fault.cause.contains(" is absent ('")
+}
+
+#[cfg(windows)]
+fn sync_absent_device_faults(
+    graph: &mut ServiceGraph,
+    observations: Option<&ProfessionalSessionObservations>,
+) {
+    let active_faults: Vec<GraphFault> = observations
+        .into_iter()
+        .flat_map(|observations| observations.observation.streams.iter())
+        .filter(|stream| stream.absent && stream.open_error.is_none())
+        .filter_map(|stream| {
+            let moiren_windows_audio::engine_backend::StreamEndpoint::Physical(endpoint) =
+                &stream.endpoint
+            else {
+                return None;
+            };
+            Some(GraphFault {
+                subject: GraphSubject::Node(stream.node),
+                cause: format!(
+                    "The device for this {} is absent ('{endpoint}'); \
+                     the stream stays silent until the device is seen missing and \
+                     returns, or the session is re-applied",
+                    if stream.input { "input" } else { "output" },
+                ),
+                hint: Some(
+                    "Re-plug the device (unplug and plug back in), or apply \
+                     again to retry with a fresh audio session."
+                        .into(),
+                ),
+            })
+        })
+        .collect();
+    graph.retain_faults(|fault| {
+        !is_device_absent_fault(fault)
+            || active_faults
+                .iter()
+                .any(|active| active.subject == fault.subject && active.cause == fault.cause)
+    });
+    for fault in active_faults {
+        graph.record_fault(fault);
+    }
+}
+
+#[cfg(windows)]
 fn observations_due(
     last: &mut Option<((u64, ExecutionState), Instant)>,
     key: (u64, ExecutionState),
@@ -251,34 +298,7 @@ impl ManagedDriver {
         // automatic resume for every flavor - recovery is one re-plug
         // cycle (seen missing, then returns) or a fresh apply, which
         // builds a fresh backend with empty verdicts.
-        if let Some(observations) = &c.professional_observations {
-            for stream in observations
-                .observation
-                .streams
-                .iter()
-                .filter(|stream| stream.absent && stream.open_error.is_none())
-            {
-                let moiren_windows_audio::engine_backend::StreamEndpoint::Physical(endpoint) =
-                    &stream.endpoint
-                else {
-                    continue;
-                };
-                c.graph.record_fault(super::GraphFault {
-                    subject: super::GraphSubject::Node(stream.node),
-                    cause: format!(
-                        "The device for this {} is absent ('{endpoint}'); \
-                         the stream stays silent until the device is seen missing and \
-                          returns, or the session is re-applied",
-                        if stream.input { "input" } else { "output" },
-                    ),
-                    hint: Some(
-                        "Re-plug the device (unplug and plug back in), or apply \
-                          again to retry with a fresh audio session."
-                            .into(),
-                    ),
-                });
-            }
-        }
+        sync_absent_device_faults(&mut c.graph, c.professional_observations.as_ref());
     }
     #[cfg(not(windows))]
     pub(super) fn poll_observations(
@@ -495,5 +515,95 @@ mod waiting_cause_tests {
         assert_translated_cause(undiagnosed);
         // Nothing blocked, nothing stored: no error at all.
         assert_eq!(waiting_error(&UpdateState::Idle, None), None);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod absent_device_fault_tests {
+    use super::sync_absent_device_faults;
+    use crate::service::{
+        GraphFault, GraphSubject, ProfessionalSessionObservations, ServiceGraph, SessionGeneration,
+        fault_causes,
+    };
+    use moiren_core::graph::NodeKind;
+    use moiren_windows_audio::engine_backend::{
+        ProfessionalObservationSnapshot, ProfessionalStreamObservation, StreamEndpoint,
+    };
+
+    fn observations_with(
+        node: moiren_core::graph::NodeId,
+        absent: bool,
+    ) -> ProfessionalSessionObservations {
+        ProfessionalSessionObservations {
+            generation: SessionGeneration(1),
+            observation: ProfessionalObservationSnapshot {
+                owner_generation: 1,
+                running: true,
+                streams: vec![ProfessionalStreamObservation {
+                    node,
+                    endpoint: StreamEndpoint::Physical("dev-1".into()),
+                    input: true,
+                    master: false,
+                    requested: Default::default(),
+                    actual: moiren_windows_audio::native::NativeStreamInfo {
+                        sample_rate: 48_000,
+                        buffer_frames: 256,
+                        channels: 2,
+                        format: moiren_engine::audio_config::SampleFormat::Float32,
+                    },
+                    dropped_frames: 0,
+                    silent_frames: 0,
+                    xruns: 0,
+                    native_callbacks: 0,
+                    native_dropped_frames: 0,
+                    native_silent_frames: 0,
+                    native_xruns: 0,
+                    engine_blocks: 0,
+                    engine_busy_100ns: 0,
+                    engine_peak_block_100ns: 0,
+                    engine_over_budget: 0,
+                    driver_latency: None,
+                    queued_boundary: None,
+                    absent,
+                    open_error: None,
+                }],
+            },
+        }
+    }
+
+    #[test]
+    fn absent_device_fault_clears_when_device_recovers_and_preserves_other_faults() {
+        let mut graph = ServiceGraph::default();
+        let source = graph
+            .snapshot_ref()
+            .graph
+            .nodes()
+            .iter()
+            .find(|n| n.kind() == NodeKind::Source)
+            .unwrap()
+            .id();
+        graph.record_fault(GraphFault {
+            subject: GraphSubject::Node(source),
+            cause: fault_causes::PLUGIN_INIT_FAILED.into(),
+            hint: None,
+        });
+
+        let absent = observations_with(source, true);
+        sync_absent_device_faults(&mut graph, Some(&absent));
+        assert_eq!(graph.snapshot_ref().faults.len(), 2);
+
+        let recovered = observations_with(source, false);
+        sync_absent_device_faults(&mut graph, Some(&recovered));
+        assert_eq!(graph.snapshot_ref().faults.len(), 1);
+        assert_eq!(
+            graph.snapshot_ref().faults[0].cause,
+            fault_causes::PLUGIN_INIT_FAILED
+        );
+
+        // Also cleared when observations disappear entirely.
+        sync_absent_device_faults(&mut graph, Some(&absent));
+        assert_eq!(graph.snapshot_ref().faults.len(), 2);
+        sync_absent_device_faults(&mut graph, None);
+        assert_eq!(graph.snapshot_ref().faults.len(), 1);
     }
 }

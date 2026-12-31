@@ -175,7 +175,7 @@ pub(crate) fn small_snapshot_inputs_match(c: &ServiceContext, last: &AppSnapshot
         && last.plugin_live == c.plugin_live
         && last.control == c.control
         && last.stream_open_failures == c.stream_open_failures
-        && last.media == c.media_playback.runtime()
+        && c.media_playback.runtime_matches(&last.media)
         && last.media_imports == c.media_imports
         && last.media_import_summary == c.media_import_summary
         && last.starting_progress == c.starting_progress

@@ -4190,3 +4190,130 @@ fn deleting_a_recording_recorder_node_retires_its_session_and_prunes_entry() {
     assert!(!rig.driver.recording_sessions.contains_key(&recorder));
     assert!(rig.c.recordings.phase(recorder).is_none());
 }
+
+#[test]
+fn apply_returns_early_while_previous_owner_is_cleaning() {
+    let mut rig = Rig::new();
+    rig.start();
+    // Simulate an owner still being reaped while a new apply is pending.
+    let saved_owner = rig.driver.owner.take();
+    rig.driver.cleaning = 1;
+    rig.driver.apply = true;
+    rig.driver.retry_failed_streams = true;
+    rig.driver.apply_configuration = Some((rig.c.audio_settings.clone(), rig.c.latency_profile));
+    let before_starts = rig.state.starts.load(Ordering::SeqCst);
+    rig.driver.apply(&mut rig.c);
+    assert!(
+        rig.driver.apply,
+        "apply stays pending until cleaning finishes"
+    );
+    assert!(
+        rig.driver.retry_failed_streams,
+        "retry_failed_streams must not be consumed while blocked on cleaning"
+    );
+    assert_eq!(rig.state.starts.load(Ordering::SeqCst), before_starts);
+    rig.driver.cleaning = 0;
+    rig.driver.owner = saved_owner;
+}
+
+#[test]
+fn live_edit_interrupting_confirmation_preserves_other_initial_parameters() {
+    let mut r = Rig::new();
+    r.start();
+    let gain = r.node(NodeKind::Gain);
+    let pan = r.node(NodeKind::Pan);
+    let old = r.c.graph.snapshot_ref().active_revision;
+    r.state.pause_audio.store(true, Ordering::SeqCst);
+    r.request(AppRequest::EditGraph(GraphEdit::SetGain {
+        node: gain,
+        gain: 0.25,
+    }));
+    r.request(AppRequest::EditGraph(GraphEdit::SetPan {
+        node: pan,
+        pan: -0.5,
+    }));
+    r.request(AppRequest::ApplyGraph);
+    let no_parameter_submissions = RoundBudget {
+        applied: 0,
+        ..RoundBudget::default()
+    };
+    r.wait_with_budget(
+        |r| r.driver.confirm_parameters.is_some(),
+        no_parameter_submissions,
+    );
+    let pan_target = ParameterTarget::Node {
+        node: pan,
+        parameter: moiren_engine::processor::Pan::POSITION,
+    };
+    assert!(
+        r.driver
+            .confirmation_values
+            .iter()
+            .any(|(t, v)| *t == pan_target && *v == ParamValue::Float(-0.5)),
+        "pan initial value must be in confirmation_values before interruption"
+    );
+    // Live edit supersedes Gain only; Pan's initial value must survive.
+    r.request(AppRequest::EditGraph(GraphEdit::SetGain {
+        node: gain,
+        gain: 0.75,
+    }));
+    assert_eq!(r.driver.confirm_parameters, None);
+    let gain_target = ParameterTarget::Node {
+        node: gain,
+        parameter: moiren_engine::processor::Gain::LEVEL,
+    };
+    assert!(
+        !r.driver
+            .confirmation_values
+            .iter()
+            .any(|(t, _)| *t == gain_target),
+        "superseded gain initial value must be dropped"
+    );
+    assert!(
+        r.driver
+            .confirmation_values
+            .iter()
+            .any(|(t, v)| *t == pan_target && *v == ParamValue::Float(-0.5)),
+        "unrelated pan initial value must be preserved"
+    );
+    assert_eq!(r.c.graph.snapshot_ref().active_revision, old);
+    r.state.pause_audio.store(false, Ordering::SeqCst);
+    r.wait(|r| {
+        (r.sample() - 0.75).abs() < 1e-6
+            && r.driver.confirmation_values.is_empty()
+            && r.c.control.accepted_pending == 0
+            && r.c.control.pending_node_parameters == 0
+    });
+}
+
+#[test]
+fn full_live_queue_keeps_confirmation_values_for_dropped_target() {
+    let mut r = Rig::new();
+    r.start();
+    let gain = r.node(NodeKind::Gain);
+    let gain_target = ParameterTarget::Node {
+        node: gain,
+        parameter: moiren_engine::processor::Gain::LEVEL,
+    };
+    r.driver.confirmation_values.clear();
+    r.driver
+        .confirmation_values
+        .push_back((gain_target, ParamValue::Float(0.25)));
+    let mut dummy_graph = moiren_core::graph::LogicalGraph::new();
+    r.driver.unsent = (0..64)
+        .map(|_| {
+            (
+                ParameterTarget::Strip {
+                    node: dummy_graph.create_node(NodeKind::Pan, 2).unwrap(),
+                    parameter: StripParameter::Gain,
+                },
+                ParamValue::Float(0.5),
+            )
+        })
+        .collect();
+    r.driver
+        .submit_parameter(&mut r.c, gain_target, ParamValue::Float(0.75));
+    assert_eq!(r.c.control.dropped_parameters, 1);
+    assert_eq!(r.driver.confirmation_values.len(), 1);
+    assert_eq!(r.driver.confirmation_values[0].0, gain_target);
+}
