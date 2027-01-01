@@ -125,7 +125,14 @@ impl Render for Probes {
                     .child(div().id("group-cell-a").h(px(20.)).w_full().test_support())
                     .child(div().id("group-cell-b").h(px(20.)).w_full().test_support()),
             ))
-            .child(probe("rail", Rail::new().child(block())))
+            .child(sized(
+                "title-rail-filled",
+                260.,
+                SectionTitle::rail("Rail")
+                    .summary("3 items")
+                    .disclosure(true)
+                    .fill(),
+            ))
             .child(probe(
                 "status-item",
                 status_item_skin(div().id("status-item-inner"), false, None).child(block()),
@@ -266,7 +273,7 @@ fn popover_surface_pads_widths_bounds_and_clips(cx: &mut gpui_kit::TestAppContex
 }
 
 #[gpui_kit::test]
-fn rail_insets_the_panel_step_and_the_status_item_keeps_its_target(
+fn filled_section_title_spans_its_row_and_the_status_item_keeps_its_target(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     cx.update(gpui_kit::init);
@@ -276,9 +283,9 @@ fn rail_insets_the_panel_step_and_the_status_item_keeps_its_target(
         window.render_frame(cx);
         window.render_frame(cx);
         assert_eq!(
-            window.find("rail").bounds().size.width,
-            px(10. + 2. * theme::RAIL_PAD),
-            "the rail is the 16 px step"
+            window.find("title-rail-filled").bounds().size.width,
+            px(260.),
+            "a filled section title spans its row so summary and chevron align right"
         );
         let item = window.find("status-item").bounds();
         assert_eq!(item.size.height, px(theme::STATUS_ITEM_HEIGHT));
@@ -300,7 +307,6 @@ fn primitives_are_plain_data_and_the_skin_returns_the_callers_element() {
     // Still the caller's stateful element.
     let _bound = skinned.on_click(|_, _, _| {});
     let _ = (
-        Rail::new().gap(px(0.)),
         ReadingColumn::new().max_width(320.),
         CardShell::stack().id("card"),
         CardShell::group().gap(px(4.)).pb(px(2.)),

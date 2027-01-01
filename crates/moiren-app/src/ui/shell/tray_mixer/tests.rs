@@ -469,3 +469,46 @@ fn flyout_meter_layout_renders_one_centered_bar_for_mono_and_two_for_stereo() {
     );
     assert!((f32::from(right.right()) - f32::from(bounds.right())).abs() < 1e-4);
 }
+
+/// The tray's overlay scrollbar is mounted as a live sibling outside the
+/// cached strip panel so wheel scrolling and scrollbar overlays stay
+/// responsive when the strip row overflows a narrow flyout window.
+#[gpui_kit::test]
+fn tray_mixer_scrollbar_stays_live_outside_cached_panel(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let runtime = ServiceRuntime::spawn().unwrap();
+    let handle = runtime.handle();
+    let snapshot = crate::ui::state::initial_snapshot(&handle).unwrap();
+    let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
+    let (view, cx) = cx.add_window_view(|window, cx| TrayMixer::new(state, None, window, cx));
+    // Add enough buses so the row reliably overflows the 280 px flyout width.
+    view.update(cx, |flyout, cx| {
+        flyout.state.update(cx, |state, _| {
+            let mut context = crate::service::ServiceContext::default();
+            for _ in 0..4 {
+                context
+                    .graph
+                    .edit(crate::service::GraphEdit::AddNode {
+                        kind: NodeKind::Bus,
+                        channels: 2,
+                    })
+                    .expect("bus node");
+            }
+            state.snapshot = std::sync::Arc::new(crate::service::snapshot(&context));
+        });
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(280.), px(FLYOUT_HEIGHT)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let scrollbar = window.find("scrollbar-tray-mixer-strips");
+        assert!(scrollbar.visible(), "hoisted overlay scrollbar is mounted");
+        let strips = window.find("tray-mixer-strips");
+        assert!(
+            scrollbar.bounds().bottom() <= strips.bounds().bottom() + px(1.),
+            "scrollbar sits inside the strip viewport"
+        );
+    });
+    handle.request_exit();
+    runtime.join().unwrap();
+}

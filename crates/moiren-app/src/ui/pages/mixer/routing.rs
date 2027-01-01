@@ -336,7 +336,7 @@ fn input_row(
             .pr(px(theme::SPACE_1))
             .border_b_1()
             .border_color(theme::border::DEFAULT)
-            .text_size(px(theme::TEXT_XS))
+            .text_role(theme::TextRole::Label)
             .text_color(theme::fg::MUTED)
             .child(icon("icons/arrow-left.svg"))
             .child(
@@ -580,12 +580,11 @@ fn input_row_chips(
                 .h(px(14.))
                 .px(px(3.))
                 .rounded(px(2.))
-                .font_family(theme::FONT_MONO)
                 // Mono/Metric Small at the 10 px floor (audit 03 §3.3). The
                 // chip keeps its 14 px height and line box: the row
                 // constants above derive from them, so the block's height
                 // does not move with the type.
-                .text_size(px(theme::TEXT_XS))
+                .text_role(theme::TextRole::MetricXs)
                 .line_height(px(14.))
                 .text_color(theme::fg::MUTED)
                 .cursor_pointer()
@@ -735,8 +734,7 @@ fn sends_block(shell: &StudioShell, id: NodeId, cx: &Context<StudioShell>) -> Di
         .hover(|style| style.text_color(theme::fg::PRIMARY))
         .child(
             div()
-                .text_size(px(theme::TEXT_CAPTION))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_role(theme::TextRole::LabelStrong)
                 .child(t!("SENDS").to_string()),
         )
         .child(
@@ -796,12 +794,7 @@ fn sends_block(shell: &StudioShell, id: NodeId, cx: &Context<StudioShell>) -> Di
         rows = rows.child(send_slot(shell, edge, cx));
     }
     if count == 0 {
-        rows = rows.child(
-            label(t!("No sends"))
-                .pl(px(10.))
-                .pt(px(theme::SPACE_0_5))
-                .text_size(px(theme::TEXT_XS)),
-        );
+        rows = rows.child(label(t!("No sends")).pl(px(10.)).pt(px(theme::SPACE_0_5)));
     }
     block.child(
         scroll_region(
@@ -960,8 +953,7 @@ fn send_slot(
                 .flex_none()
                 .w(px(37.))
                 .text_right()
-                .font_family(theme::FONT_MONO)
-                .text_size(px(theme::TEXT_XS))
+                .text_role(theme::TextRole::MetricXs)
                 .text_color(if selected {
                     theme::fg::SECONDARY
                 } else {
@@ -1110,13 +1102,12 @@ pub(crate) fn input_popover_overlay(
         .pr(px(10.))
         .pt(px(theme::SPACE_1))
         .pb(px(theme::SPACE_1))
-        .text_size(px(theme::TEXT_XS))
+        .text_role(theme::TextRole::Label)
         .text_color(theme::fg::MUTED)
         .child(t!("Choose inputs").to_string())
         .child(
             div()
-                .font_family(theme::FONT_MONO)
-                .text_size(px(theme::TEXT_XS))
+                .text_role(theme::TextRole::MetricXs)
                 .text_color(if full {
                     theme::status::WARNING
                 } else {
@@ -1293,7 +1284,7 @@ fn pop_row(
         .gap(px(theme::SPACE_1_5))
         .h(px(POPOVER_ROW_H))
         .px(px(10.))
-        .text_size(px(theme::TEXT_XS))
+        .text_role(theme::TextRole::Label)
         .text_color(if connected {
             theme::fg::PRIMARY
         } else {
@@ -1339,8 +1330,7 @@ fn pop_row(
             row.child(
                 div()
                     .flex_none()
-                    .font_family(theme::FONT_MONO)
-                    .text_size(px(theme::TEXT_XS))
+                    .text_role(theme::TextRole::MetricXs)
                     .text_color(theme::fg::MUTED)
                     .child(t!("In %{port}", port = port).to_string()),
             )

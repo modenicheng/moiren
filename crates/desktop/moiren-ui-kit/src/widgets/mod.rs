@@ -15,7 +15,7 @@ pub mod segmented;
 pub use action_icon::ActionIcon;
 pub use layout::{
     ButtonGroupFrame, CardPad, CardShell, FaultBadge, NoticeBlock, NoticeTone, PopoverKind,
-    PopoverOverflow, PopoverSurface, PropertyRow, PropertyValue, Rail, ReadingColumn, RoutingTag,
+    PopoverOverflow, PopoverSurface, PropertyRow, PropertyValue, ReadingColumn, RoutingTag,
     SectionLevel, SectionTitle, status_item_skin,
 };
 
