@@ -905,3 +905,66 @@ fn matrix_blank_click_and_escape_clear_selection(cx: &mut TestAppContext) {
 
     finish_service(runtime);
 }
+
+#[gpui_kit::test]
+fn clicking_the_active_tap_segment_does_not_dispatch_an_edit(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    open_matrix_page(&view, cx);
+
+    // Find an existing route in the default session.
+    let (src, dst, tap) = view.read_with(cx, |shell, cx| {
+        let edge = &shell.state.read(cx).snapshot.graph.graph.edges()[0];
+        (edge.src_port(), edge.dst_port(), edge.params().tap)
+    });
+    view.update(cx, |shell, cx| {
+        shell.selection.select_route(Some((src, dst)));
+        shell.open_inspector();
+        cx.notify();
+    });
+    settle_panels(cx);
+    frame(cx);
+
+    let (same, other) = match tap {
+        moiren_core::graph::SendTap::PreFader => ("route-tap-0", "route-tap-1"),
+        moiren_core::graph::SendTap::PostFader => ("route-tap-1", "route-tap-0"),
+    };
+    let before = view.read_with(cx, |shell, cx| {
+        (
+            shell.state.read(cx).snapshot.consumed_request_id,
+            shell.state.read(cx).pending_request,
+        )
+    });
+    cx.update(|window, cx| window.click(same, cx));
+    frame(cx);
+    let after_same = view.read_with(cx, |shell, cx| {
+        (
+            shell.state.read(cx).snapshot.consumed_request_id,
+            shell.state.read(cx).pending_request,
+        )
+    });
+    assert_eq!(
+        after_same, before,
+        "re-clicking the active tap segment must not dispatch a redundant edit"
+    );
+
+    cx.update(|window, cx| window.click(other, cx));
+    poll(&view, cx);
+    let new_tap = view.read_with(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .edges()
+            .iter()
+            .find(|edge| edge.src_port() == src && edge.dst_port() == dst)
+            .expect("selected route exists")
+            .params()
+            .tap
+    });
+    assert_ne!(new_tap, tap, "clicking the other tap segment must apply");
+
+    finish_service(runtime);
+}

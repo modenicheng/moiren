@@ -323,7 +323,7 @@ impl<'a> LibraryRow<'a> {
                             .child(
                                 text_with_tooltip(SharedString::from(format!("{id}-name")), name)
                                     .text_color(theme::fg::PRIMARY)
-                                    .font_weight(FontWeight::SEMIBOLD),
+                                    .font_weight(FontWeight::BOLD),
                             )
                             .children(
                                 self.format

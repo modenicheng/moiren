@@ -231,8 +231,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     .gap(px(theme::SPACE_0_5))
                     .child(
                         div()
-                            .text_size(px(theme::TEXT_SM))
-                            .font_weight(FontWeight::MEDIUM)
+                            .text_role(theme::TextRole::LabelStrong)
                             .text_color(if enabled {
                                 theme::fg::PRIMARY
                             } else {
@@ -242,7 +241,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     )
                     .child(
                         div()
-                            .text_size(px(theme::TEXT_XS))
+                            .text_role(theme::TextRole::Label)
                             .text_color(theme::fg::MUTED)
                             .child(t!(template.description())),
                     ),
@@ -369,7 +368,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 .child(label(t!("Drag a node onto the graph")))
                 .child(
                     div()
-                        .text_size(px(theme::TEXT_XS))
+                        .text_role(theme::TextRole::Label)
                         .text_color(theme::fg::MUTED)
                         .child(t!("Or click to add at the canvas center.")),
                 ),
@@ -592,8 +591,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(theme::TEXT_XS))
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_role(theme::TextRole::LabelStrong)
                         .text_color(theme::fg::PRIMARY)
                         .child(t!("Replacing: %{name}", name = target_label)),
                 )
@@ -711,7 +709,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(theme::TEXT_XS))
+                                    .text_role(theme::TextRole::MetricXs)
                                     .text_color(theme::fg::MUTED)
                                     .child(count.to_string()),
                             )
@@ -818,7 +816,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                     .py(px(1.))
                                     .rounded(px(3.))
                                     .bg(theme::surface::INTERACTIVE)
-                                    .text_size(px(theme::TEXT_XS))
+                                    .text_role(theme::TextRole::MetricXs)
                                     .text_color(theme::fg::MUTED)
                                     .child(format_badge),
                             )
@@ -864,7 +862,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(theme::TEXT_XS))
+                                    .text_role(theme::TextRole::MetricXs)
                                     .text_color(theme::status::WARNING)
                                     .child(format_badge),
                             )
@@ -1390,5 +1388,50 @@ impl StudioShell {
                 }
             });
         }
+    }
+}
+
+#[cfg(all(test, feature = "gpui-test"))]
+mod rail_tests {
+    use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell};
+    use crate::ui::theme;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{ScrollDelta, TestAppContext, point, px, size};
+
+    #[gpui_kit::test]
+    fn library_rail_keeps_bottom_inset_at_min_window_height(cx: &mut TestAppContext) {
+        let (view, cx, runtime) = test_shell(cx);
+        cx.simulate_resize(size(
+            px(theme::WINDOW_MIN_WIDTH),
+            px(theme::WINDOW_MIN_HEIGHT),
+        ));
+        view.update(cx, |shell, cx| {
+            shell.chrome.sidebar_open = false;
+            shell.chrome.inspector_open = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        settle_panels(cx);
+
+        cx.update(|window, cx| {
+            window.scroll(
+                "library-rail",
+                ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+                cx,
+            );
+            window.render_frame(cx);
+        });
+        let (rail, last_icon) = cx.update(|window, _| {
+            (
+                window.find("library-rail").bounds(),
+                window.find("rail-Output").bounds(),
+            )
+        });
+        assert!(
+            last_icon.bottom() <= rail.bottom() - px(9.),
+            "the last rail icon ({last_icon:?}) must retain its bottom inset inside the 600 px rail ({rail:?})"
+        );
+
+        finish_service(runtime);
     }
 }

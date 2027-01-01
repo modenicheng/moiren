@@ -367,7 +367,7 @@ pub(super) fn field(
                     div()
                         .id(SharedString::from(format!("{prefix}-buffer-feedback")))
                         .aria_label(text.clone())
-                        .text_size(px(theme::TEXT_SM))
+                        .text_role(theme::TextRole::Label)
                         .text_color(color)
                         .child(text)
                         .gpui_test_observe()

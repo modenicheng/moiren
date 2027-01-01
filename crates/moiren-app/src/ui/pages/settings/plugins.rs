@@ -473,7 +473,7 @@ fn text_with_tooltip(id: impl Into<ElementId>, text: impl Into<SharedString>) ->
         .id(id)
         .min_w_0()
         .truncate()
-        .text_size(px(theme::TEXT_SM))
+        .text_role(theme::TextRole::Label)
         .text_color(theme::fg::SECONDARY)
         .aria_label(text.clone())
         .tooltip({
@@ -497,7 +497,7 @@ fn feedback(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> imp
     div()
         .id(id)
         .aria_label(text.clone())
-        .text_size(px(theme::TEXT_SM))
+        .text_role(theme::TextRole::Label)
         .text_color(color)
         .child(text)
         .gpui_test_observe()

@@ -372,7 +372,7 @@ pub(super) fn user_rows(
                     badge(state_text, theme::status::SUCCESS).into_any_element()
                 } else {
                     div()
-                        .text_size(px(theme::TEXT_SM))
+                        .text_role(theme::TextRole::Label)
                         .text_color(if user.state == monitor::UserState::Detached {
                             theme::state::PENDING
                         } else {

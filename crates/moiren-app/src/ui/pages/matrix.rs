@@ -312,10 +312,9 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                             .ml(px(theme::SPACE_1))
                             .flex()
                             .items_center()
-                            .font_family(theme::FONT_MONO)
                             // Mono/Metric Small at the 10 px floor (audit 03
                             // §3.3); the 96 px column holds `AUX` with room.
-                            .text_size(px(theme::TEXT_XS))
+                            .text_role(theme::TextRole::MetricXs)
                             .text_color(theme::fg::MUTED)
                             .child(term)
                             .gpui_test_observe(),
@@ -510,7 +509,13 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                         } else {
                             theme::surface::CANVAS
                         })
-                        .text_size(px(theme::TEXT_SM))
+                        .text_role(if armed {
+                            theme::TextRole::LabelStrong
+                        } else if edge.is_some_and(|e| e.params().mute) {
+                            theme::TextRole::Label
+                        } else {
+                            theme::TextRole::Metric
+                        })
                         .text_color(if armed {
                             theme::fg::ON_WARNING
                         } else if edge.is_some() {

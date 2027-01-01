@@ -86,7 +86,7 @@ fn failure_row(catalog: &DeviceCatalog, failure: &StreamOpenFailure) -> Div {
         .child(
             div()
                 .text_color(theme::status::DANGER)
-                .text_size(px(theme::TEXT_SM))
+                .text_role(theme::TextRole::Label)
                 .child(reason_text(&failure.reason)),
         )
 }

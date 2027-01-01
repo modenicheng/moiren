@@ -64,13 +64,22 @@ fn set_tap(
     params: SendParams,
     tap: SendTap,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
-    edit(
-        this,
-        GraphEdit::SetSend {
-            edge,
-            params: SendParams { tap, ..params },
-        },
-    )
+    move |_, _, cx| {
+        if params.tap == tap {
+            return;
+        }
+        this.update(cx, |shell, cx| {
+            dispatch(
+                shell,
+                cx,
+                GraphEdit::SetSend {
+                    edge,
+                    params: SendParams { tap, ..params },
+                },
+            );
+            cx.notify();
+        });
+    }
 }
 
 /// The send's tap point, laid out like a `detail` row: where the source
@@ -104,8 +113,7 @@ fn tap_row(
         div()
             .min_w_0()
             .flex_1()
-            .text_size(px(theme::TEXT_SM))
-            .line_height(px(theme::LINE_LABEL))
+            .text_role(theme::TextRole::Label)
             .text_color(theme::fg::PRIMARY)
             .child(match params.tap {
                 SendTap::PreFader => t!("Pre-fader"),
