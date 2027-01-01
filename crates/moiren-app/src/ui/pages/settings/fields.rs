@@ -321,7 +321,7 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
         .child(
             div()
                 .id(SharedString::from(format!("{prefix}-feedback")))
-                .text_size(px(theme::TEXT_SM))
+                .text_role(theme::TextRole::Label)
                 .text_color(match draft.feedback.as_ref() {
                     Some(feedback) if feedback.is_error() => theme::status::DANGER,
                     _ => theme::fg::SECONDARY,
@@ -357,7 +357,7 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
                     div()
                         .id("settings-preferences-message")
                         .aria_label(text.clone())
-                        .text_size(px(theme::TEXT_SM))
+                        .text_role(theme::TextRole::Label)
                         .text_color(theme::fg::SECONDARY)
                         .child(label(text))
                         .gpui_test_observe(),

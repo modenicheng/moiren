@@ -57,6 +57,9 @@ fn licenses_card_is_collapsed_by_default_and_opens_on_demand(cx: &mut TestAppCon
     // The third-party notice is thousands of lines; the viewer lays out only
     // the rows inside its viewport, so the far-away lines never exist.
     cx.update(|window, cx| window.click("licenses-third-party-toggle", cx));
+    // Re-render once so the hoisted overlay picks up the freshly laid-out
+    // viewer bounds.
+    cx.update(|window, cx| window.render_frame(cx));
     cx.update(|window, _| {
         assert!(
             window
@@ -70,6 +73,14 @@ fn licenses_card_is_collapsed_by_default_and_opens_on_demand(cx: &mut TestAppCon
             "the viewer must stay virtualized"
         );
         assert!(window.find("licenses-line-1").visible());
+        let viewer = window.find("licenses-viewer").bounds();
+        let scrollbar = window.find("scrollbar-settings-licenses").bounds();
+        assert!(
+            (scrollbar.right() - viewer.right()).abs() <= gpui_kit::px(2.)
+                && (scrollbar.top() - viewer.top()).abs() <= gpui_kit::px(2.)
+                && (scrollbar.bottom() - viewer.bottom()).abs() <= gpui_kit::px(2.),
+            "the hoisted licenses scrollbar ({scrollbar:?}) must align with the viewer ({viewer:?})"
+        );
     });
 
     // Clicking the open document's toggle again closes the viewer.

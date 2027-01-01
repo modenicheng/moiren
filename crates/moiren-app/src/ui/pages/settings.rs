@@ -4,8 +4,8 @@ use super::*;
 use crate::service::AudioLatencyProfile;
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
 use crate::ui::shell::preferences::PreferenceMessage;
-use crate::ui::widgets::layout::{CardShell, ReadingColumn, SectionTitle};
-use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
+use crate::ui::widgets::layout::{CardShell, NoticeBlock, ReadingColumn, SectionTitle};
+use crate::ui::widgets::overlay_scrollbar::{notify_owner, overlay_scrollbar};
 use controls::*;
 use gpui_kit::base::FocusTrapElement;
 use gpui_kit::base::ScrollbarAxis;
@@ -148,15 +148,84 @@ fn page_scroll(shell: &StudioShell) -> &ScrollHandle {
     }
 }
 
+/// Fixed width of the Settings left navigation rail.
+const SETTINGS_RAIL_WIDTH: f32 = 196.;
+
 pub(crate) fn mount(shell: &StudioShell, _window: &Window) -> AnyElement {
+    let section = shell.settings.editor.section;
+    let scroll = page_scroll(shell);
+    let pane = scroll.bounds();
+    // Hoist the page and embedded-list overlay scrollbars out of the cached
+    // `SettingsPanel` splice so their hover and drag hitboxes stay live.
+    let mut overlays = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .left(px(SETTINGS_RAIL_WIDTH))
+        .overflow_hidden()
+        .child(overlay_scrollbar(
+            scroll,
+            "scrollbar-settings-scroll",
+            ScrollbarAxis::Vertical,
+        ));
+    if section == Section::Diagnostics && shell.settings.licenses.open.is_some() {
+        let licenses_scroll = shell.settings.licenses.scroll();
+        if let Some(overlay) =
+            sub_scroll_overlay(pane, &licenses_scroll, "scrollbar-settings-licenses")
+        {
+            overlays = overlays.child(overlay);
+        }
+    }
+    if section == Section::Plugins && shell.settings.plugins.library_list_mounted.get() {
+        let library_scroll = shell.settings.plugins.library_scroll();
+        if let Some(overlay) =
+            sub_scroll_overlay(pane, &library_scroll, "scrollbar-settings-plugins-library")
+        {
+            overlays = overlays.child(overlay);
+        }
+    }
     // The cached wrapper is laid out as a root; it fills the workspace row
     // exactly the way the pages it replaces do.
-    shell
-        .settings
-        .panel
-        .clone()
-        .cached(StyleRefinement::default().flex_1().min_w_0().min_h_0())
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .child(
+            shell
+                .settings
+                .panel
+                .clone()
+                .cached(StyleRefinement::default().size_full()),
+        )
+        .child(overlays)
         .into_any_element()
+}
+
+fn sub_scroll_overlay(
+    pane: Bounds<Pixels>,
+    handle: &ScrollHandle,
+    id: &'static str,
+) -> Option<AnyElement> {
+    let sub = handle.bounds();
+    if pane.size.width <= px(0.)
+        || pane.size.height <= px(0.)
+        || sub.size.width <= px(0.)
+        || sub.size.height <= px(0.)
+    {
+        return None;
+    }
+    Some(
+        div()
+            .absolute()
+            .left(sub.left() - pane.left())
+            .top(sub.top() - pane.top())
+            .w(sub.size.width)
+            .h(sub.size.height)
+            .child(overlay_scrollbar(handle, id, ScrollbarAxis::Vertical))
+            .into_any_element(),
+    )
 }
 
 pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShell>) -> AnyElement {
@@ -272,7 +341,7 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                     div()
                         .id("settings-rail")
                         .flex_none()
-                        .w(px(196.))
+                        .w(px(SETTINGS_RAIL_WIDTH))
                         .h_full()
                         .flex()
                         .flex_col()
@@ -307,55 +376,43 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                 )
                 .child(
                     div().flex_1().min_w_0().min_h_0().flex().flex_col().child(
-                        scroll_region(
-                            "scrollbar-settings-scroll",
-                            scroll,
-                            ScrollbarAxis::Vertical,
-                            div()
-                                .id("settings-scroll")
-                                // Sized by percentage, not `flex_1`: the
-                                // scroll region's root is not a flex
-                                // container, so a flex factor is ignored
-                                // and the viewport grows to its content —
-                                // nothing scrolls and the overflow paints
-                                // past the page.
-                                .w_full()
-                                .h_full()
-                                .track_scroll(scroll)
-                                .restrict_scroll_to_axis()
-                                .overflow_y_scroll()
-                                .on_scroll_wheel(notify_owner(this.clone()))
-                                .px(px(theme::SPACE_4))
-                                .py(px(theme::SPACE_6))
-                                // A fixed reading measure, centered: on wide
-                                // windows the section content holds together
-                                // as one block instead of rows drifting
-                                // apart across the workspace.
-                                .child(
-                                    ReadingColumn::new()
-                                        .gap(px(theme::SPACE_4))
-                                        .child(content)
-                                        // The page's actions are the last
-                                        // block of the scrolled column, not
-                                        // a bar pinned over it — scrolled
-                                        // cards used to show through the
-                                        // bar's transparent fill.
-                                        .when(
-                                            shell.settings.editor.section == Section::Audio,
-                                            |column| {
-                                                column.child(fields::actions(
-                                                    shell,
-                                                    Editor::Global,
-                                                    cx,
-                                                ))
-                                            },
-                                        ),
-                                )
-                                .gpui_test_observe(),
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0(),
+                        // The overlay scrollbar is hoisted onto `settings::mount`
+                        // so its hover and drag hitboxes stay live outside the
+                        // cached `SettingsPanel`.
+                        div()
+                            .id("settings-scroll")
+                            .w_full()
+                            .h_full()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .track_scroll(scroll)
+                            .restrict_scroll_to_axis()
+                            .overflow_y_scroll()
+                            .on_scroll_wheel(notify_owner(this.clone()))
+                            .px(px(theme::SPACE_4))
+                            .py(px(theme::SPACE_6))
+                            // A fixed reading measure, centered: on wide
+                            // windows the section content holds together
+                            // as one block instead of rows drifting
+                            // apart across the workspace.
+                            .child(
+                                ReadingColumn::new()
+                                    .gap(px(theme::SPACE_4))
+                                    .child(content)
+                                    // The page's actions are the last
+                                    // block of the scrolled column, not
+                                    // a bar pinned over it — scrolled
+                                    // cards used to show through the
+                                    // bar's transparent fill.
+                                    .when(
+                                        shell.settings.editor.section == Section::Audio,
+                                        |column| {
+                                            column.child(fields::actions(shell, Editor::Global, cx))
+                                        },
+                                    ),
+                            )
+                            .gpui_test_observe(),
                     ),
                 )
                 .into_any_element(),
@@ -743,11 +800,12 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                         .gpui_test_observe(),
                 )
                 .when_some(snapshot.catalog.asio_error.clone(), |view, error| {
+                    let text = t!("ASIO discovery failed: %{error}", error = error).to_string();
                     view.child(
                         div()
                             .id("settings-asio-error")
-                            .text_color(theme::status::DANGER)
-                            .child(t!("ASIO discovery failed: %{error}", error = error).to_string())
+                            .aria_label(text.clone())
+                            .child(NoticeBlock::danger().body(text))
                             .gpui_test_observe(),
                     )
                 })

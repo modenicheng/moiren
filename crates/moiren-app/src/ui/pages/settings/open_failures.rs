@@ -6,10 +6,8 @@ pub(super) fn audio_apply_feedback(snapshot: &AppSnapshot) -> Option<AnyElement>
     open_failure_panel(snapshot, None).or_else(|| {
         let cause = snapshot.error.as_deref()?;
         Some(
-            div()
-                .text_color(theme::status::DANGER)
-                .text_size(px(theme::TEXT_SM))
-                .child(t!(cause).into_owned())
+            NoticeBlock::danger()
+                .body(t!(cause).into_owned())
                 .into_any_element(),
         )
     })
@@ -30,19 +28,20 @@ pub(crate) fn open_failure_panel(
     Some(
         div()
             .id("audio-open-failures")
-            .flex()
-            .flex_col()
-            .gap(px(theme::SPACE_2))
-            .border_1()
-            .border_color(theme::status::DANGER)
-            .p(px(theme::SPACE_3))
-            .child(heading(t!("Device configuration failed")))
-            .child(label(t!("Audio continues without these streams.")))
-            .children(failures.map(|failure| failure_row(&snapshot.catalog, failure)))
-            .child(label(t!(
-                "Edit the settings, save, then apply audio again."
-            )))
             .gpui_test_observe()
+            .child(
+                NoticeBlock::danger()
+                    .gap(px(theme::SPACE_2))
+                    .p(px(theme::SPACE_3))
+                    .border_1()
+                    .border_color(theme::status::DANGER)
+                    .title(t!("Device configuration failed"))
+                    .body(t!("Audio continues without these streams."))
+                    .children(failures.map(|failure| failure_row(&snapshot.catalog, failure)))
+                    .child(label(t!(
+                        "Edit the settings, save, then apply audio again."
+                    ))),
+            )
             .into_any_element(),
     )
 }
@@ -87,7 +86,7 @@ fn failure_row(catalog: &DeviceCatalog, failure: &StreamOpenFailure) -> Div {
         .child(
             div()
                 .text_color(theme::status::DANGER)
-                .text_size(px(theme::TEXT_SM))
+                .text_role(theme::TextRole::Label)
                 .child(reason_text(&failure.reason)),
         )
 }

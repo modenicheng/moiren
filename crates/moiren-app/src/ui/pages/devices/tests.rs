@@ -78,14 +78,24 @@ fn device_lists_stay_centered_and_fit_the_page(cx: &mut gpui_kit::TestAppContext
             });
             cx.update(|window, cx| window.render_frame(cx));
             settle_panels(cx);
-            let (page, tabs, list) = cx.update(|window, _| {
+            let (page, tabs, list, scrollbar) = cx.update(|window, _| {
                 assert!(window.try_find("refresh-devices").is_none());
+                let bar_id = if tab == DeviceTab::Exports {
+                    "scrollbar-virtual-export-list"
+                } else {
+                    "scrollbar-device-list"
+                };
                 (
                     window.find("devices-page").bounds(),
                     window.find("devices-tabs").bounds(),
                     window.find(list_id).bounds(),
+                    window.find(bar_id).bounds(),
                 )
             });
+            assert_eq!(
+                scrollbar, list,
+                "{tab:?} at {width}px: scrollbar {scrollbar:?} must align with {list:?}"
+            );
             let available = page.size.width - px(2. * theme::SPACE_4);
             let expected = available.min(px(theme::READING_COLUMN));
             assert!(

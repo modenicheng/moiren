@@ -51,6 +51,7 @@ pub(super) fn card(
         .child(crate::ui::widgets::text_input(&state.search).id("settings-plugins-search"))
         .child(filters(shell, cx));
     let body = if items.is_empty() {
+        state.library_list_mounted.set(false);
         body.child(feedback(
             "settings-plugins-library-empty",
             if state.filter == Filter::All && query.is_empty() {
@@ -61,7 +62,7 @@ pub(super) fn card(
             theme::fg::SECONDARY,
         ))
     } else {
-        let scroll = state.library_scroll();
+        state.library_list_mounted.set(true);
         let retry_disabled = shell.state.read(cx).snapshot.plugin_scan.phase
             != PluginScanPhase::Idle
             || shell.plugin_import_pending(cx);
@@ -80,12 +81,9 @@ pub(super) fn card(
         .on_scroll_wheel(notify_owner(cx.entity()))
         .h(px(height))
         .w_full();
-        body.child(scroll_region(
-            "scrollbar-settings-plugins-library",
-            &scroll,
-            ScrollbarAxis::Vertical,
-            list,
-        ))
+        // The overlay scrollbar is hoisted onto `settings::mount` so its hover
+        // and drag hitboxes stay live outside the cached `SettingsPanel`.
+        body.child(list)
     };
     group(t!("Plugin library"), body).pb(px(theme::SPACE_3))
 }
@@ -325,7 +323,7 @@ impl<'a> LibraryRow<'a> {
                             .child(
                                 text_with_tooltip(SharedString::from(format!("{id}-name")), name)
                                     .text_color(theme::fg::PRIMARY)
-                                    .font_weight(FontWeight::SEMIBOLD),
+                                    .font_weight(FontWeight::BOLD),
                             )
                             .children(
                                 self.format

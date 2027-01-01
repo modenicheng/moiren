@@ -12,7 +12,7 @@ use crate::ui::presentation::plugins::{
 };
 use crate::ui::shell::sidebar::{LibraryTab, PluginGroupMode};
 use crate::ui::state::UiFailure;
-use crate::ui::widgets::layout::SectionTitle;
+use crate::ui::widgets::layout::{NoticeBlock, SectionTitle};
 use crate::ui::widgets::overlay_scrollbar::notify_owner;
 use moiren_core::graph::{NodeId, NodeKind};
 use moiren_plugins::spec::{PluginBusLayout, PluginFormat};
@@ -231,8 +231,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     .gap(px(theme::SPACE_0_5))
                     .child(
                         div()
-                            .text_size(px(theme::TEXT_SM))
-                            .font_weight(FontWeight::MEDIUM)
+                            .text_role(theme::TextRole::LabelStrong)
                             .text_color(if enabled {
                                 theme::fg::PRIMARY
                             } else {
@@ -242,7 +241,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     )
                     .child(
                         div()
-                            .text_size(px(theme::TEXT_XS))
+                            .text_role(theme::TextRole::Label)
                             .text_color(theme::fg::MUTED)
                             .child(t!(template.description())),
                     ),
@@ -369,7 +368,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 .child(label(t!("Drag a node onto the graph")))
                 .child(
                     div()
-                        .text_size(px(theme::TEXT_XS))
+                        .text_role(theme::TextRole::Label)
                         .text_color(theme::fg::MUTED)
                         .child(t!("Or click to add at the canvas center.")),
                 ),
@@ -592,8 +591,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(theme::TEXT_XS))
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_role(theme::TextRole::LabelStrong)
                         .text_color(theme::fg::PRIMARY)
                         .child(t!("Replacing: %{name}", name = target_label)),
                 )
@@ -711,7 +709,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(theme::TEXT_XS))
+                                    .text_role(theme::TextRole::MetricXs)
                                     .text_color(theme::fg::MUTED)
                                     .child(count.to_string()),
                             )
@@ -818,7 +816,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                     .py(px(1.))
                                     .rounded(px(3.))
                                     .bg(theme::surface::INTERACTIVE)
-                                    .text_size(px(theme::TEXT_XS))
+                                    .text_role(theme::TextRole::MetricXs)
                                     .text_color(theme::fg::MUTED)
                                     .child(format_badge),
                             )
@@ -864,7 +862,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(theme::TEXT_XS))
+                                    .text_role(theme::TextRole::MetricXs)
                                     .text_color(theme::status::WARNING)
                                     .child(format_badge),
                             )
@@ -962,7 +960,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 ),
         )
         .when_some(plugin_settings.dispatch_error.as_ref(), |foot, error| {
-            foot.child(browser_message(
+            foot.child(browser_error(
                 "plugin-picker-dispatch-error",
                 t!(
                     "Could not submit the plugin request: %{error}",
@@ -971,7 +969,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
             ))
         })
         .when_some(plugin_settings.dialog_error.as_deref(), |foot, error| {
-            foot.child(browser_message(
+            foot.child(browser_error(
                 "plugin-picker-dialog-error",
                 t!("Could not open the plugin picker: %{error}", error = error),
             ))
@@ -985,7 +983,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     )),
                     _ => None,
                 },
-                |foot, error| foot.child(browser_message("plugin-picker-scan-error", error)),
+                |foot, error| foot.child(browser_error("plugin-picker-scan-error", error)),
             )
         });
 
@@ -1087,30 +1085,35 @@ fn browser_message(id: &'static str, text: impl Into<SharedString>) -> impl Into
         .gpui_test_observe()
 }
 
+fn browser_error(id: &'static str, text: impl Into<SharedString>) -> impl IntoElement {
+    let text = text.into();
+    div()
+        .id(id)
+        .aria_label(text.clone())
+        .child(NoticeBlock::danger().body(text))
+        .gpui_test_observe()
+}
+
 /// Collapsed library form: one icon per template in a constant rail beside
 /// the detail sleeve. Clicking spawns at the canvas center and dragging pulls
 /// the template onto the canvas, exactly like a full row.
 pub(crate) fn library_rail(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
     let this = cx.entity();
-    let mut rail = div()
-        .id("library-rail")
-        .w_full()
-        .h_full()
+    // Place the vertical inset on an inner non-scrolling column so Taffy
+    // keeps the full bottom padding inside the scrollable height at the
+    // 600 px window floor instead of clipping the last icon flush to the edge.
+    let mut content = div()
         .flex()
         .flex_col()
         .items_center()
+        .flex_none()
+        .w_full()
         .gap(px(theme::SPACE_0_5))
-        // 10 px: the collapsed rail's own vertical inset, off the spacing
-        // grid.
-        .py(px(10.))
-        .track_scroll(&shell.library.rail_scroll)
-        .restrict_scroll_to_axis()
-        .overflow_y_scroll()
-        .on_scroll_wheel(notify_owner(this.clone()));
+        .py(px(10.));
     for template in NodeTemplate::ALL {
         let enabled = shell.graph_view.pending_node_spawn.is_none();
         let this = this.clone();
-        rail = rail.child(
+        content = content.child(
             div()
                 .id(SharedString::from(format!("rail-{template:?}")))
                 .flex()
@@ -1149,12 +1152,19 @@ pub(crate) fn library_rail(shell: &StudioShell, cx: &Context<StudioShell>) -> im
     }
     // The rail's outer chrome (width, right border) lives on the rail itself;
     // the single overlay scrollbar is mounted on the outer `library_host`.
-    rail.flex_none()
+    div()
+        .id("library-rail")
+        .flex_none()
         .w(px(theme::LIBRARY_RAIL_WIDTH))
         .h_full()
         .bg(theme::surface::PANEL)
         .border_r_1()
         .border_color(theme::border::HAIRLINE)
+        .track_scroll(&shell.library.rail_scroll)
+        .restrict_scroll_to_axis()
+        .overflow_y_scroll()
+        .on_scroll_wheel(notify_owner(this.clone()))
+        .child(content)
         .gpui_test_observe()
 }
 
@@ -1378,5 +1388,50 @@ impl StudioShell {
                 }
             });
         }
+    }
+}
+
+#[cfg(all(test, feature = "gpui-test"))]
+mod rail_tests {
+    use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell};
+    use crate::ui::theme;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{ScrollDelta, TestAppContext, point, px, size};
+
+    #[gpui_kit::test]
+    fn library_rail_keeps_bottom_inset_at_min_window_height(cx: &mut TestAppContext) {
+        let (view, cx, runtime) = test_shell(cx);
+        cx.simulate_resize(size(
+            px(theme::WINDOW_MIN_WIDTH),
+            px(theme::WINDOW_MIN_HEIGHT),
+        ));
+        view.update(cx, |shell, cx| {
+            shell.chrome.sidebar_open = false;
+            shell.chrome.inspector_open = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        settle_panels(cx);
+
+        cx.update(|window, cx| {
+            window.scroll(
+                "library-rail",
+                ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+                cx,
+            );
+            window.render_frame(cx);
+        });
+        let (rail, last_icon) = cx.update(|window, _| {
+            (
+                window.find("library-rail").bounds(),
+                window.find("rail-Output").bounds(),
+            )
+        });
+        assert!(
+            last_icon.bottom() <= rail.bottom() - px(9.),
+            "the last rail icon ({last_icon:?}) must retain its bottom inset inside the 600 px rail ({rail:?})"
+        );
+
+        finish_service(runtime);
     }
 }

@@ -303,6 +303,11 @@ fn settings_scroll_viewport_fits_the_page_and_scrolls_actions_into_view(cx: &mut
     open_settings(cx);
     let page = cx.update(|window, _| window.find("settings-page").bounds());
     let viewport = cx.update(|window, _| window.find("settings-scroll").bounds());
+    let scrollbar = cx.update(|window, _| window.find("scrollbar-settings-scroll").bounds());
+    assert_eq!(
+        scrollbar, viewport,
+        "the hoisted settings scrollbar must align with the scroll viewport"
+    );
     let page_bottom = page.origin.y + page.size.height;
     assert_eq!(
         viewport.origin.y, page.origin.y,

@@ -141,7 +141,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                 div()
                     .id("device-draft-summary")
                     .aria_label(draft_summary.clone())
-                    .text_size(px(theme::TEXT_SM))
+                    .text_role(theme::TextRole::Label)
                     .text_color(theme::state::PENDING)
                     .child(draft_summary)
                     .gpui_test_observe(),
