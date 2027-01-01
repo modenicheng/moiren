@@ -166,14 +166,12 @@ fn media_clock_row(id: &'static str, title: &str, secs: Option<u64>) -> impl Int
         .child(label(title.to_owned()))
         .child(
             div()
-                .text_size(px(theme::TEXT_SM))
+                .text_role(theme::TextRole::Value)
                 .text_color(if secs.is_some() {
                     theme::fg::PRIMARY
                 } else {
                     theme::fg::MUTED
                 })
-                .font_weight(FontWeight::SEMIBOLD)
-                .font_family(theme::FONT_MONO)
                 .child(media_duration_text(secs)),
         )
 }
@@ -263,9 +261,9 @@ pub(super) fn section(
                 )
                 .child(
                     div()
-                        .text_size(px(theme::TEXT_MD))
+                        .text_role(theme::TextRole::Body)
+                        .font_weight(FontWeight::BOLD)
                         .text_color(word)
-                        .font_weight(FontWeight::SEMIBOLD)
                         .child(media_phase_text(phase)),
                 ),
         )
@@ -275,7 +273,7 @@ pub(super) fn section(
             div()
                 .id("media-current")
                 .gpui_test_observe()
-                .text_size(px(theme::TEXT_SM))
+                .text_role(theme::TextRole::Label)
                 .text_color(theme::fg::SECONDARY)
                 .when_some(title_overflow, |line, title| {
                     line.tooltip(move |window, cx| {
@@ -581,7 +579,7 @@ pub(super) fn section(
                 div()
                     .id("media-summary")
                     .gpui_test_observe()
-                    .text_size(px(theme::TEXT_SM))
+                    .text_role(theme::TextRole::Label)
                     .text_color(theme::fg::SECONDARY)
                     .child(segments.join(" · ")),
             );
@@ -591,7 +589,7 @@ pub(super) fn section(
                 div()
                     .id("media-summary-cause")
                     .gpui_test_observe()
-                    .text_size(px(theme::TEXT_SM))
+                    .text_role(theme::TextRole::Label)
                     .text_color(theme::status::DANGER)
                     .child(t!(cause).to_owned()),
             );
@@ -613,7 +611,7 @@ pub(super) fn section(
                 div()
                     .id(SharedString::from(format!("media-missing-{index}")))
                     .gpui_test_observe()
-                    .text_size(px(theme::TEXT_SM))
+                    .text_role(theme::TextRole::Label)
                     .text_color(theme::status::DANGER)
                     .child(title),
             );
@@ -623,7 +621,7 @@ pub(super) fn section(
                 div()
                     .id("media-missing-more")
                     .gpui_test_observe()
-                    .text_size(px(theme::TEXT_SM))
+                    .text_role(theme::TextRole::Label)
                     .text_color(theme::status::DANGER)
                     .child(
                         t!("And %{count} more", count = card.missing.len() - shown).into_owned(),
@@ -705,7 +703,7 @@ fn playlist_editor(shell: &StudioShell, index: usize, cx: &Context<StudioShell>)
             div()
                 .id("media-playlist-rename-error")
                 .gpui_test_observe()
-                .text_size(px(theme::TEXT_SM))
+                .text_role(theme::TextRole::Label)
                 .text_color(theme::status::DANGER)
                 .child(t!("Use 1 to 64 characters").to_owned()),
         );

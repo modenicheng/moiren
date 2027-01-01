@@ -56,7 +56,7 @@ pub(in crate::ui) fn paint_fader_meter_track(
     window.paint_quad(PaintQuad {
         bounds: housing,
         corner_radii: (3. * scale).into(),
-        background: theme::surface::CANVAS.into(),
+        background: theme::meter::TRACK.into(),
         border_widths: scale.into(),
         border_color: theme::border::DEFAULT,
         border_style: BorderStyle::default(),
@@ -96,13 +96,13 @@ pub(in crate::ui) fn paint_fader_meter_track(
                 Axis::Horizontal => crate::ui::widgets::meters::paint_meter_fill_horizontal(
                     lane,
                     *level,
-                    theme::surface::CANVAS,
+                    theme::meter::TRACK,
                     window,
                 ),
                 Axis::Vertical => crate::ui::widgets::meters::paint_meter_fill(
                     lane,
                     *level,
-                    theme::surface::CANVAS,
+                    theme::meter::TRACK,
                     window,
                 ),
             }
