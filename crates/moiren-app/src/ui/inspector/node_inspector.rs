@@ -49,7 +49,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             // (`inspector-empty` and its `-art` tile).
             .child(empty_state(
                 "inspector-empty",
-                "icons/zoom-scan.svg",
+                ActionIcon::ZoomScan.path(),
                 None,
                 t!("Select a node to inspect its properties."),
             ))

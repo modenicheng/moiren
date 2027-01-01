@@ -63,9 +63,9 @@ pub(super) fn paint_binding_chip(
     let _ = window.paint_svg(
         frame.window_rect(layout.chevron),
         if layout.opens_details {
-            "icons/chevron-right.svg"
+            moiren_ui_kit::widgets::ActionIcon::ChevronRight.path()
         } else {
-            "icons/chevron-down.svg"
+            moiren_ui_kit::widgets::ActionIcon::ChevronDown.path()
         }
         .into(),
         None,

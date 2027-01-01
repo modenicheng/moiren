@@ -450,7 +450,7 @@ pub(super) fn phase_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyE
 /// discipline (#37/#40) forbids exactly that — so running wears a still dot.
 fn spinner(color: Hsla) -> AnyElement {
     svg()
-        .path("icons/loader-2.svg")
+        .path(ActionIcon::Loader.path())
         .flex_none()
         .size(px(theme::ICON_SM))
         .text_color(color)
@@ -589,7 +589,7 @@ pub(super) fn clock_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyE
     };
     let accessible = name.clone().unwrap_or_else(|| "—".to_string());
     let content = [
-        glyph("icons/clock.svg", theme::fg::MUTED),
+        glyph(ActionIcon::Clock.path(), theme::fg::MUTED),
         div().min_w_0().truncate().child(label).into_any_element(),
     ];
     anchor(
@@ -665,7 +665,7 @@ pub(super) fn xrun_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         theme::fg::MUTED
     };
     let content = [
-        glyph("icons/bolt-off.svg", theme::fg::MUTED),
+        glyph(ActionIcon::BoltOff.path(), theme::fg::MUTED),
         div().child(t!("XRUN")).into_any_element(),
         div()
             .font_family(theme::FONT_MONO)
@@ -692,7 +692,7 @@ pub(super) fn perf_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         None => "—".into(),
     };
     let content = [
-        glyph("icons/cpu.svg", theme::fg::MUTED),
+        glyph(ActionIcon::Cpu.path(), theme::fg::MUTED),
         div()
             .font_family(theme::FONT_MONO)
             .child(value)
@@ -771,7 +771,7 @@ pub(super) fn buffer_item(shell: &StudioShell, cx: &Context<StudioShell>) -> Any
         .text_color(theme::fg::SECONDARY)
         .aria_label(description)
         .tooltip(move |window, cx| component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        .child(glyph("icons/gauge.svg", theme::fg::MUTED))
+        .child(glyph(ActionIcon::Gauge.path(), theme::fg::MUTED))
         .child(div().font_family(theme::FONT_MONO).child(reading))
         .child(source_tag(source))
         .gpui_test_observe()
@@ -801,7 +801,7 @@ pub(super) fn format_item(shell: &StudioShell, cx: &Context<StudioShell>) -> Any
     let reading = presentation::format_short_text(rate, Some(depth.into()));
     let accessible = source.description(&reading);
     let content = [
-        glyph("icons/wave.svg", theme::fg::MUTED),
+        glyph(ActionIcon::Wave.path(), theme::fg::MUTED),
         div()
             .font_family(theme::FONT_MONO)
             .child(reading)

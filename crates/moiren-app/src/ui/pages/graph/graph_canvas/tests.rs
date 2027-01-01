@@ -1174,7 +1174,7 @@ fn translated_layout_matches_the_projection_of_the_moved_node() {
         .ports(true, false);
     sink.binding = Some(super::BindingChip {
         label: "Speakers".into(),
-        icon: "speaker",
+        icon: "volume",
         unbound: false,
     });
     sink.body_height = theme::card::CHIP_BODY_H;

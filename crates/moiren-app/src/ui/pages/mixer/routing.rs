@@ -338,7 +338,7 @@ fn input_row(
             .border_color(theme::border::DEFAULT)
             .text_role(theme::TextRole::Label)
             .text_color(theme::fg::MUTED)
-            .child(icon("icons/arrow-left.svg"))
+            .child(icon(ActionIcon::ArrowLeft.path()))
             .child(
                 div()
                     .flex_1()
@@ -404,7 +404,7 @@ fn input_row(
             theme::fg::SECONDARY
         })
         .hover(|style| style.bg(theme::surface::RAISED))
-        .child(icon("icons/arrow-left.svg"))
+        .child(icon(ActionIcon::ArrowLeft.path()))
         .child(
             div()
                 .flex_1()
@@ -665,7 +665,7 @@ fn input_row_chips(
         let bounds = row_bounds.clone();
         ghost_button(
             SharedString::from(format!("input-add-{id:?}")),
-            icon("icons/plus.svg"),
+            icon(ActionIcon::ZoomIn.path()),
             tip,
             false,
             true,
@@ -680,7 +680,7 @@ fn input_row_chips(
         let this = this.clone();
         ghost_button(
             SharedString::from(format!("input-remove-{id:?}")),
-            icon("icons/minus.svg"),
+            icon(ActionIcon::ZoomOut.path()),
             t!("Remove this input").into_owned(),
             false,
             revealed,
@@ -744,9 +744,9 @@ fn sends_block(shell: &StudioShell, id: NodeId, cx: &Context<StudioShell>) -> Di
                 .items_center()
                 .justify_center()
                 .child(if collapsed {
-                    icon("icons/chevron-right.svg")
+                    icon(ActionIcon::ChevronRight.path())
                 } else {
-                    icon("icons/chevron-down.svg")
+                    icon(ActionIcon::ChevronDown.path())
                 }),
         )
         .tooltip(|window, cx| {
@@ -890,7 +890,7 @@ fn send_slot(
                         .text_color(theme::border::FOCUS)
                         .bg(theme::soft(theme::border::FOCUS))
                 })
-                .child(icon("icons/arrow-right.svg"))
+                .child(icon(ActionIcon::ArrowRight.path()))
                 .tooltip(move |window, cx| {
                     component::tooltip::Tooltip::new(arrow_tip.clone()).build(window, cx)
                 })
@@ -975,7 +975,7 @@ fn send_slot(
         .child(
             ghost_button(
                 SharedString::from(format!("send-pre-{id:?}")),
-                icon("icons/fader-scale.svg"),
+                icon(ActionIcon::FaderScale.path()),
                 t!("PRE: after channel mode, balance and mute; before gain and Dim. POST: after gain and Dim.")
                     .into_owned(),
                 pre,
@@ -1320,7 +1320,7 @@ fn pop_row(
                 .when(connected, |box_| {
                     box_.child(
                         Icon::default()
-                            .path("icons/check.svg")
+                            .path(ActionIcon::Check.path())
                             .with_size(Size::Size(px(10.))),
                     )
                 }),

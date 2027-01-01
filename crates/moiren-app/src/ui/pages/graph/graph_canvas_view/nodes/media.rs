@@ -256,7 +256,7 @@ fn paint_cover_tile(
             origin: tile.origin + point(inset_x, inset_y),
             size: size(glyph_px, glyph_px),
         },
-        "icons/music.svg".into(),
+        moiren_ui_kit::widgets::ActionIcon::Music.path().into(),
         None,
         TransformationMatrix::unit(),
         tint,
@@ -442,7 +442,9 @@ pub(in crate::ui::pages::graph) fn paint_media_row_content(
         let (icon, leaded) = warning_lead(row.bounds, title, scale);
         let _ = window.paint_svg(
             frame.window_rect(icon),
-            "icons/alert-triangle.svg".into(),
+            moiren_ui_kit::widgets::ActionIcon::AlertTriangle
+                .path()
+                .into(),
             None,
             TransformationMatrix::unit(),
             theme::status::WARNING,
@@ -543,7 +545,9 @@ fn paint_footer(
             ),
             size: size(chevron, chevron),
         }),
-        "icons/chevron-down.svg".into(),
+        moiren_ui_kit::widgets::ActionIcon::ChevronDown
+            .path()
+            .into(),
         None,
         TransformationMatrix::unit(),
         theme::fg::MUTED,
@@ -607,7 +611,7 @@ fn paint_footer(
             ),
             size: size(icon, icon),
         }),
-        "icons/clear-all.svg".into(),
+        moiren_ui_kit::widgets::ActionIcon::ClearAll.path().into(),
         None,
         TransformationMatrix::unit(),
         color,

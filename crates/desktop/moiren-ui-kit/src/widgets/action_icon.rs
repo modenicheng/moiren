@@ -69,6 +69,19 @@ pub enum ActionIcon {
     WaveSquare,
     Door,
     Wall,
+    AlertTriangle,
+    App,
+    ArrowLeft,
+    BoltOff,
+    ClearAll,
+    Cpu,
+    FaderScale,
+    FolderPlus,
+    Gauge,
+    GripVertical,
+    Loader,
+    Music,
+    PlaylistAdd,
 }
 
 impl ActionIcon {
@@ -129,6 +142,19 @@ impl ActionIcon {
             Self::WaveSquare => "icons/wave-square.svg",
             Self::Door => "icons/door.svg",
             Self::Wall => "icons/wall.svg",
+            Self::AlertTriangle => "icons/alert-triangle.svg",
+            Self::App => "icons/app.svg",
+            Self::ArrowLeft => "icons/arrow-left.svg",
+            Self::BoltOff => "icons/bolt-off.svg",
+            Self::ClearAll => "icons/clear-all.svg",
+            Self::Cpu => "icons/cpu.svg",
+            Self::FaderScale => "icons/fader-scale.svg",
+            Self::FolderPlus => "icons/folder-plus.svg",
+            Self::Gauge => "icons/gauge.svg",
+            Self::GripVertical => "icons/grip-vertical.svg",
+            Self::Loader => "icons/loader-2.svg",
+            Self::Music => "icons/music.svg",
+            Self::PlaylistAdd => "icons/playlist-add.svg",
         }
     }
 

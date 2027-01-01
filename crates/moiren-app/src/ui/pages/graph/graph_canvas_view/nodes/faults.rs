@@ -133,7 +133,9 @@ pub(in crate::ui) fn paint_fault_banner(
                         origin: point(px(left + PAD), px(row_top + (line_height - ICON) / 2.)),
                         size: size(px(ICON), px(ICON)),
                     },
-                    "icons/alert-triangle.svg".into(),
+                    moiren_ui_kit::widgets::ActionIcon::AlertTriangle
+                        .path()
+                        .into(),
                     None,
                     TransformationMatrix::unit(),
                     theme::status::DANGER,

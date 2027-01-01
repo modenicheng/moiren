@@ -240,6 +240,19 @@ mod tests {
         ActionIcon::WaveSquare,
         ActionIcon::Door,
         ActionIcon::Wall,
+        ActionIcon::AlertTriangle,
+        ActionIcon::App,
+        ActionIcon::ArrowLeft,
+        ActionIcon::BoltOff,
+        ActionIcon::ClearAll,
+        ActionIcon::Cpu,
+        ActionIcon::FaderScale,
+        ActionIcon::FolderPlus,
+        ActionIcon::Gauge,
+        ActionIcon::GripVertical,
+        ActionIcon::Loader,
+        ActionIcon::Music,
+        ActionIcon::PlaylistAdd,
     ];
 
     /// Every icon the node canvas and library can paint must resolve through
