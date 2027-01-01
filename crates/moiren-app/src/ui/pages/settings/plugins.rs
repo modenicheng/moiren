@@ -17,7 +17,7 @@ use crate::ui::presentation::{
     plugins::{scan_error, scan_phase_text},
 };
 use crate::ui::state::UiFailure;
-use crate::ui::widgets::layout::SectionTitle;
+use crate::ui::widgets::layout::{NoticeBlock, SectionTitle};
 
 mod library;
 
@@ -27,6 +27,7 @@ pub(crate) struct PluginSettingsState {
     pub(crate) dialog_error: Option<String>,
     pub(crate) page_scroll: ScrollHandle,
     library_scroll: UniformListScrollHandle,
+    pub(super) library_list_mounted: std::cell::Cell<bool>,
     filter: library::Filter,
     default_folders_open: bool,
 }
@@ -39,12 +40,13 @@ impl PluginSettingsState {
             dialog_error: None,
             page_scroll: ScrollHandle::new(),
             library_scroll: UniformListScrollHandle::new(),
+            library_list_mounted: std::cell::Cell::new(false),
             filter: library::Filter::All,
             default_folders_open: false,
         }
     }
 
-    fn library_scroll(&self) -> ScrollHandle {
+    pub(super) fn library_scroll(&self) -> ScrollHandle {
         self.library_scroll.0.borrow().base_handle.clone()
     }
 }
@@ -240,10 +242,9 @@ fn scan_card(
             t!("Plugin scan cancelled"),
             theme::fg::SECONDARY,
         )),
-        Some(PluginScanSummary::Error { cause }) => body.child(feedback(
+        Some(PluginScanSummary::Error { cause }) => body.child(error_feedback(
             "settings-plugins-scan-result",
             t!("Plugin scan failed: %{error}", error = scan_error(cause)),
-            theme::status::DANGER,
         )),
         None => body,
     };
@@ -251,30 +252,27 @@ fn scan_card(
     group(
         t!("Plugin scan"),
         body.when_some(state.dispatch_error.as_ref(), |body, error| {
-            body.child(feedback(
+            body.child(error_feedback(
                 "settings-plugins-dispatch-error",
                 t!(
                     "Could not submit the plugin request: %{error}",
                     error = failure_text(&UiFailure::Dispatch(error.clone()))
                 ),
-                theme::status::DANGER,
             ))
         })
         .when_some(state.dialog_error.as_deref(), |body, error| {
-            body.child(feedback(
+            body.child(error_feedback(
                 "settings-plugins-dialog-error",
                 t!("Could not open the plugin picker: %{error}", error = error),
-                theme::status::DANGER,
             ))
         })
         .when_some(shell.preferences.plugin_save_error(), |body, error| {
-            body.child(feedback(
+            body.child(error_feedback(
                 "settings-plugins-save-error",
                 t!(
                     "Could not save plugin scan locations: %{error}",
                     error = error
                 ),
-                theme::status::DANGER,
             ))
         }),
     )
@@ -483,6 +481,15 @@ fn text_with_tooltip(id: impl Into<ElementId>, text: impl Into<SharedString>) ->
             move |window, cx| component::tooltip::Tooltip::new(text.clone()).build(window, cx)
         })
         .child(text)
+}
+
+fn error_feedback(id: &'static str, text: impl Into<SharedString>) -> impl IntoElement {
+    let text = text.into();
+    div()
+        .id(id)
+        .aria_label(text.clone())
+        .child(NoticeBlock::danger().body(text))
+        .gpui_test_observe()
 }
 
 fn feedback(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> impl IntoElement {

@@ -515,6 +515,8 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                             theme::fg::ON_WARNING
                         } else if edge.is_some() {
                             theme::signal::ACTIVE
+                        } else if forbidden {
+                            theme::state::UNAVAILABLE
                         } else {
                             theme::fg::MUTED
                         })

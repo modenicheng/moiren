@@ -12,7 +12,7 @@ use crate::ui::presentation::plugins::{
 };
 use crate::ui::shell::sidebar::{LibraryTab, PluginGroupMode};
 use crate::ui::state::UiFailure;
-use crate::ui::widgets::layout::SectionTitle;
+use crate::ui::widgets::layout::{NoticeBlock, SectionTitle};
 use crate::ui::widgets::overlay_scrollbar::notify_owner;
 use moiren_core::graph::{NodeId, NodeKind};
 use moiren_plugins::spec::{PluginBusLayout, PluginFormat};
@@ -962,7 +962,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 ),
         )
         .when_some(plugin_settings.dispatch_error.as_ref(), |foot, error| {
-            foot.child(browser_message(
+            foot.child(browser_error(
                 "plugin-picker-dispatch-error",
                 t!(
                     "Could not submit the plugin request: %{error}",
@@ -971,7 +971,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
             ))
         })
         .when_some(plugin_settings.dialog_error.as_deref(), |foot, error| {
-            foot.child(browser_message(
+            foot.child(browser_error(
                 "plugin-picker-dialog-error",
                 t!("Could not open the plugin picker: %{error}", error = error),
             ))
@@ -985,7 +985,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     )),
                     _ => None,
                 },
-                |foot, error| foot.child(browser_message("plugin-picker-scan-error", error)),
+                |foot, error| foot.child(browser_error("plugin-picker-scan-error", error)),
             )
         });
 
@@ -1087,30 +1087,35 @@ fn browser_message(id: &'static str, text: impl Into<SharedString>) -> impl Into
         .gpui_test_observe()
 }
 
+fn browser_error(id: &'static str, text: impl Into<SharedString>) -> impl IntoElement {
+    let text = text.into();
+    div()
+        .id(id)
+        .aria_label(text.clone())
+        .child(NoticeBlock::danger().body(text))
+        .gpui_test_observe()
+}
+
 /// Collapsed library form: one icon per template in a constant rail beside
 /// the detail sleeve. Clicking spawns at the canvas center and dragging pulls
 /// the template onto the canvas, exactly like a full row.
 pub(crate) fn library_rail(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
     let this = cx.entity();
-    let mut rail = div()
-        .id("library-rail")
-        .w_full()
-        .h_full()
+    // Place the vertical inset on an inner non-scrolling column so Taffy
+    // keeps the full bottom padding inside the scrollable height at the
+    // 600 px window floor instead of clipping the last icon flush to the edge.
+    let mut content = div()
         .flex()
         .flex_col()
         .items_center()
+        .flex_none()
+        .w_full()
         .gap(px(theme::SPACE_0_5))
-        // 10 px: the collapsed rail's own vertical inset, off the spacing
-        // grid.
-        .py(px(10.))
-        .track_scroll(&shell.library.rail_scroll)
-        .restrict_scroll_to_axis()
-        .overflow_y_scroll()
-        .on_scroll_wheel(notify_owner(this.clone()));
+        .py(px(10.));
     for template in NodeTemplate::ALL {
         let enabled = shell.graph_view.pending_node_spawn.is_none();
         let this = this.clone();
-        rail = rail.child(
+        content = content.child(
             div()
                 .id(SharedString::from(format!("rail-{template:?}")))
                 .flex()
@@ -1149,12 +1154,19 @@ pub(crate) fn library_rail(shell: &StudioShell, cx: &Context<StudioShell>) -> im
     }
     // The rail's outer chrome (width, right border) lives on the rail itself;
     // the single overlay scrollbar is mounted on the outer `library_host`.
-    rail.flex_none()
+    div()
+        .id("library-rail")
+        .flex_none()
         .w(px(theme::LIBRARY_RAIL_WIDTH))
         .h_full()
         .bg(theme::surface::PANEL)
         .border_r_1()
         .border_color(theme::border::HAIRLINE)
+        .track_scroll(&shell.library.rail_scroll)
+        .restrict_scroll_to_axis()
+        .overflow_y_scroll()
+        .on_scroll_wheel(notify_owner(this.clone()))
+        .child(content)
         .gpui_test_observe()
 }
 

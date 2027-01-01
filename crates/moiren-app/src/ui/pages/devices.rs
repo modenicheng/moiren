@@ -3,8 +3,8 @@ use crate::service::{DeviceRow, physical_device_backend};
 use crate::ui::WorkspaceTab;
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
 use crate::ui::state::{input_rows, is_virtual_endpoint, output_rows, physical_device_row};
-use crate::ui::widgets::layout::{CardShell, ReadingColumn, SectionTitle};
-use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
+use crate::ui::widgets::layout::{CardShell, NoticeBlock, ReadingColumn, SectionTitle};
+use crate::ui::widgets::overlay_scrollbar::{notify_owner, overlay_scrollbar, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
 use moiren_engine::audio_config::AudioBackend;
@@ -78,7 +78,7 @@ impl CachedPanel for DevicesPanel {
         _window: &mut Window,
         cx: &mut Context<Self::Owner>,
     ) -> AnyElement {
-        page(shell, cx)
+        list_body(shell, cx).into_any_element()
     }
 
     fn observe_nested(
@@ -121,21 +121,8 @@ pub(crate) fn mount(
     _window: &Window,
     cx: &Context<StudioShell>,
 ) -> AnyElement {
-    if shell.devices.device_tab == DeviceTab::Exports {
-        return page(shell, cx);
-    }
-    shell
-        .devices
-        .panel
-        .clone()
-        .cached(StyleRefinement::default().flex_1().min_w_0().min_h_0())
-        .into_any_element()
-}
-
-pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
     let state = shell.state.read(cx);
-    let snapshot = &state.snapshot;
-    let catalog = &snapshot.catalog;
+    let catalog = &state.snapshot.catalog;
     let mut tabs = div()
         .id("devices-tabs")
         .role(Role::TabList)
@@ -153,21 +140,105 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
     ] {
         tabs = tabs.child(devices_tab(shell, cx, id, title, tab));
     }
-    let mut list = div()
-        .id("device-list")
+    // Mount the active list's scrollbar outside the cached `DevicesPanel` so
+    // hover and drag hitboxes stay live. The Exports tab stays uncached.
+    let content = if shell.devices.device_tab == DeviceTab::Exports {
+        scroll_region(
+            "scrollbar-virtual-export-list",
+            &shell.devices.exports_scroll,
+            ScrollbarAxis::Vertical,
+            exports::list(shell, cx).gpui_test_observe(),
+        )
+        .w_full()
+        .h_full()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .into_any_element()
+    } else {
+        div()
+            .relative()
+            .w_full()
+            .h_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(
+                shell
+                    .devices
+                    .panel
+                    .clone()
+                    .cached(StyleRefinement::default().size_full()),
+            )
+            .child(overlay_scrollbar(
+                &shell.devices.device_list_scroll,
+                "scrollbar-device-list",
+                ScrollbarAxis::Vertical,
+            ))
+            .into_any_element()
+    };
+    div()
+        .id("devices-page")
+        .size_full()
         .flex()
         .flex_col()
         .flex_1()
-        .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .h(px(theme::PAGE_TOOLBAR_HEIGHT))
+                .items_center()
+                .px(px(theme::SPACE_4))
+                .child(
+                    ReadingColumn::new()
+                        .h_full()
+                        .child(tabs.gpui_test_observe()),
+                ),
+        )
+        .when_some(catalog.asio_error.clone(), |view, error| {
+            let text = t!("ASIO discovery failed: %{error}", error = error).to_string();
+            view.child(
+                div()
+                    .id("devices-asio-error")
+                    .aria_label(text.clone())
+                    .flex_none()
+                    .px(px(theme::SPACE_4))
+                    .pt(px(theme::SPACE_2))
+                    .child(NoticeBlock::danger().body(text))
+                    .gpui_test_observe(),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .justify_center()
+                .min_h_0()
+                .min_w_0()
+                .p(px(theme::SPACE_4))
+                .child(ReadingColumn::new().h_full().child(content)),
+        )
+        .gpui_test_observe()
+        .into_any_element()
+}
+
+fn list_body(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
+    let state = shell.state.read(cx);
+    let snapshot = &state.snapshot;
+    let mut list = div()
+        .id("device-list")
+        .size_full()
+        .flex()
+        .flex_col()
         .gap(px(theme::SPACE_2))
         .track_scroll(&shell.devices.device_list_scroll)
         .restrict_scroll_to_axis()
         .overflow_y_scroll()
         .on_scroll_wheel(notify_owner(cx.entity()));
     match shell.devices.device_tab {
-        DeviceTab::Exports => {
-            list = exports::list(shell, cx);
-        }
         DeviceTab::Inputs | DeviceTab::Outputs => {
             list = physical_device_list(shell, cx, list);
         }
@@ -207,87 +278,9 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                 }
             }
         }
+        DeviceTab::Exports => {}
     }
-    div()
-        .id("devices-page")
-        // Definite extents first (`size_full`), grow second (`flex_1`): a
-        // cached panel lays its content out as a layout root, where grow has
-        // no parent to grow against and a `flex_1`-only root hugs its
-        // content — the whole page collapsing to its widest row (the mixer
-        // page root and the chrome status bar share this rule).
-        .size_full()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .overflow_hidden()
-        .child(
-            // The tab strip keeps its full-width 48 px band, but the tabs
-            // sit in the same reading column as the content below, so they
-            // share the 680 column's left edge instead of the page's center.
-            // The column fills the band's height: the strip centers its
-            // children, so the tabs' own `h_full` needs a sized parent to
-            // keep the 48 px hit target.
-            div()
-                .flex()
-                .flex_none()
-                .h(px(theme::PAGE_TOOLBAR_HEIGHT))
-                .items_center()
-                .px(px(theme::SPACE_4))
-                .child(
-                    ReadingColumn::new()
-                        .h_full()
-                        .child(tabs.gpui_test_observe()),
-                ),
-        )
-        .when_some(catalog.asio_error.clone(), |view, error| {
-            view.child(
-                div()
-                    .id("devices-asio-error")
-                    .flex_none()
-                    .px(px(theme::SPACE_4))
-                    .py(px(theme::SPACE_2))
-                    .bg(theme::soft(theme::status::DANGER))
-                    .text_color(theme::status::DANGER)
-                    .child(t!("ASIO discovery failed: %{error}", error = error))
-                    .gpui_test_observe(),
-            )
-        })
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .justify_center()
-                .min_h_0()
-                .min_w_0()
-                .p(px(theme::SPACE_4))
-                .child(
-                    ReadingColumn::new().child(
-                        // Mount only the active list's scrollbar so its viewport
-                        // hitbox cannot intercept another list's wheel events.
-                        scroll_region(
-                            match shell.devices.device_tab {
-                                DeviceTab::Exports => "scrollbar-virtual-export-list",
-                                _ => "scrollbar-device-list",
-                            },
-                            match shell.devices.device_tab {
-                                DeviceTab::Exports => &shell.devices.exports_scroll,
-                                _ => &shell.devices.device_list_scroll,
-                            },
-                            ScrollbarAxis::Vertical,
-                            list.gpui_test_observe(),
-                        )
-                        // The column sets the measure; the region fills it.
-                        .w_full()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .min_h_0(),
-                    ),
-                ),
-        )
-        .gpui_test_observe()
-        .into_any_element()
+    list.gpui_test_observe()
 }
 
 /// The page's category tab: the shared quiet tab (the appbar navigation's
@@ -507,18 +500,8 @@ fn physical_device_list(
         list = list.child(
             div()
                 .id(SharedString::from(format!("device-row-{id}")))
-                .flex()
-                .flex_col()
-                .gap(px(theme::SPACE_1_5))
-                .px(px(theme::SPACE_4))
-                .py(px(theme::SPACE_3))
+                .w_full()
                 .bg(theme::surface::PANEL)
-                .border_1()
-                .border_color(if inspected {
-                    theme::border::FOCUS
-                } else {
-                    theme::border::HAIRLINE
-                })
                 .rounded(px(theme::RADIUS_MD))
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::surface::RAISED))
@@ -529,85 +512,103 @@ fn physical_device_list(
                     this.update(cx, |shell, cx| shell.inspect_device(click_id.clone(), cx))
                 })
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(theme::SPACE_2))
+                    CardShell::stack()
+                        .bg(theme::surface::TRANSPARENT)
+                        .gap(px(theme::SPACE_1_5))
+                        .py(px(theme::SPACE_3))
+                        .when(!present && !inspected, |card| {
+                            card.border_color(theme::state::UNAVAILABLE)
+                        })
+                        .when(inspected, |card| card.border_color(theme::border::FOCUS))
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                // Design 21 §2: Windows device names are
-                                // unbounded user text — one line, ellipsized.
-                                .child(heading(row.name.clone()).min_w_0().truncate()),
+                                .flex()
+                                .items_center()
+                                .gap(px(theme::SPACE_2))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        // Design 21 §2: Windows device names are
+                                        // unbounded user text — one line, ellipsized.
+                                        .child(heading(row.name.clone()).min_w_0().truncate()),
+                                )
+                                // Status facts first (what the device is doing),
+                                // config identity after (how it is set up); the
+                                // group hugs the row's right edge.
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .flex_none()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(px(theme::SPACE_1_5))
+                                        .when(!present, |v| {
+                                            v.child(badge(t!("Unavailable"), theme::fg::MUTED))
+                                        })
+                                        .when(live > 0, |v| {
+                                            v.child(badge(
+                                                t!("In use ×%{count}", count = live),
+                                                theme::status::SUCCESS,
+                                            ))
+                                        })
+                                        .when(bound_idle > 0, |v| {
+                                            v.child(badge(
+                                                t!("Bound ×%{count}", count = bound_idle),
+                                                theme::fg::SECONDARY,
+                                            ))
+                                        })
+                                        .when(default, |v| {
+                                            v.child(badge(t!("Default"), theme::fg::SECONDARY))
+                                        })
+                                        .when(saved_override, |v| {
+                                            v.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "device-saved-override-{id}"
+                                                    )))
+                                                    .aria_label(t!("Override"))
+                                                    .child(badge(
+                                                        t!("Override"),
+                                                        theme::border::FOCUS,
+                                                    ))
+                                                    .gpui_test_observe(),
+                                            )
+                                        })
+                                        // A draft edit adds an explicit unsaved marker
+                                        // instead of relabeling the saved Override.
+                                        .when(unsaved, |v| {
+                                            v.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "device-unsaved-{id}"
+                                                    )))
+                                                    .aria_label(t!("Unsaved edit"))
+                                                    .child(badge(
+                                                        t!("Unsaved edit"),
+                                                        theme::state::PENDING,
+                                                    ))
+                                                    .gpui_test_observe(),
+                                            )
+                                        }),
+                                ),
                         )
-                        // Status facts first (what the device is doing),
-                        // config identity after (how it is set up); the
-                        // group hugs the row's right edge.
                         .child(
                             div()
                                 .flex()
                                 .flex_wrap()
-                                .flex_none()
                                 .items_center()
-                                .justify_end()
-                                .gap(px(theme::SPACE_1_5))
-                                .when(!present, |v| {
-                                    v.child(badge(t!("Unavailable"), theme::fg::MUTED))
-                                })
-                                .when(live > 0, |v| {
-                                    v.child(badge(
-                                        t!("In use ×%{count}", count = live),
-                                        theme::status::SUCCESS,
-                                    ))
-                                })
-                                .when(bound_idle > 0, |v| {
-                                    v.child(badge(
-                                        t!("Bound ×%{count}", count = bound_idle),
-                                        theme::fg::SECONDARY,
-                                    ))
-                                })
-                                .when(default, |v| {
-                                    v.child(badge(t!("Default"), theme::fg::SECONDARY))
-                                })
-                                .when(saved_override, |v| {
-                                    v.child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "device-saved-override-{id}"
-                                            )))
-                                            .aria_label(t!("Override"))
-                                            .child(badge(t!("Override"), theme::border::FOCUS))
-                                            .gpui_test_observe(),
-                                    )
-                                })
-                                // A draft edit adds an explicit unsaved marker
-                                // instead of relabeling the saved Override.
-                                .when(unsaved, |v| {
-                                    v.child(
-                                        div()
-                                            .id(SharedString::from(format!("device-unsaved-{id}")))
-                                            .aria_label(t!("Unsaved edit"))
-                                            .child(badge(t!("Unsaved edit"), theme::state::PENDING))
-                                            .gpui_test_observe(),
-                                    )
-                                }),
+                                .gap(px(theme::SPACE_2))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("device-backend-{id}")))
+                                        .aria_label(backend_title.clone())
+                                        .child(badge(backend_title, theme::fg::SECONDARY))
+                                        .gpui_test_observe(),
+                                )
+                                .child(mono_caption(summary)),
                         ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(theme::SPACE_2))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("device-backend-{id}")))
-                                .aria_label(backend_title.clone())
-                                .child(badge(backend_title, theme::fg::SECONDARY))
-                                .gpui_test_observe(),
-                        )
-                        .child(mono_caption(summary)),
                 )
                 .gpui_test_observe(),
         );

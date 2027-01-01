@@ -5,12 +5,11 @@
 //! virtualized list inside a fixed-height scroll region: only the visible
 //! lines are laid out, however long the notice is.
 
-use gpui_kit::base::ScrollbarAxis;
 use moiren_i18n::t;
 
 use super::*;
 use crate::licenses::{self, LicenseDocument};
-use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
+use crate::ui::widgets::overlay_scrollbar::notify_owner;
 
 /// The viewer's fixed row height; the list measures the first row.
 const LINE_HEIGHT: f32 = 16.;
@@ -18,7 +17,7 @@ const LINE_HEIGHT: f32 = 16.;
 const VIEWER_HEIGHT: f32 = 320.;
 
 pub(crate) struct LicenseSettingsState {
-    open: Option<LicenseDocument>,
+    pub(super) open: Option<LicenseDocument>,
     list_scroll: UniformListScrollHandle,
 }
 
@@ -40,8 +39,8 @@ impl LicenseSettingsState {
         self.scroll().set_offset(point(px(0.), px(0.)));
     }
 
-    /// The list's base scroll handle, shared with the overlay scrollbar.
-    fn scroll(&self) -> ScrollHandle {
+    /// The list's base scroll handle, shared with the hoisted overlay scrollbar.
+    pub(super) fn scroll(&self) -> ScrollHandle {
         self.list_scroll.0.borrow().base_handle.clone()
     }
 }
@@ -140,7 +139,6 @@ fn viewer(
     cx: &Context<StudioShell>,
 ) -> impl IntoElement {
     let lines = document.lines();
-    let scroll = shell.settings.licenses.scroll();
     let rows = match document {
         LicenseDocument::Moiren => "licenses-moiren-rows",
         LicenseDocument::ThirdParty => "licenses-third-party-rows",
@@ -152,6 +150,8 @@ fn viewer(
     .on_scroll_wheel(notify_owner(cx.entity()))
     .h(px(VIEWER_HEIGHT))
     .w_full();
+    // The overlay scrollbar is hoisted onto `settings::mount` so its hover
+    // and drag hitboxes stay live outside the cached `SettingsPanel`.
     div()
         .id("licenses-viewer")
         .aria_label(t!("License text"))
@@ -162,12 +162,7 @@ fn viewer(
         .border_color(theme::border::HAIRLINE)
         .bg(theme::surface::CANVAS)
         .overflow_hidden()
-        .child(scroll_region(
-            "scrollbar-settings-licenses",
-            &scroll,
-            ScrollbarAxis::Vertical,
-            list,
-        ))
+        .child(list)
         .gpui_test_observe()
 }
 
