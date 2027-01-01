@@ -248,7 +248,7 @@ fn list_body(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement
             if views.processing.is_none() && views.streams.is_empty() {
                 list = list.child(empty_state(
                     "clock-empty",
-                    "icons/clock.svg",
+                    ActionIcon::Clock.path(),
                     None,
                     t!("No active native timing. Start audio to inspect the actual stream clocks."),
                 ));
@@ -441,7 +441,7 @@ fn physical_device_list(
     if rows.is_empty() {
         return list.child(empty_state(
             "device-list-empty",
-            "icons/devices.svg",
+            ActionIcon::Devices.path(),
             Some(t!("No devices available").into()),
             t!("Connect or enable a Windows audio device, or install an ASIO driver."),
         ));
@@ -636,18 +636,18 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         }
         return inspector_hint(
             shell,
-            "icons/devices.svg",
+            ActionIcon::Devices.path(),
             t!("Select a device to view its configuration and monitoring."),
             cx,
         );
     }
     let (icon, sentence) = match shell.devices.device_tab {
         DeviceTab::Exports => (
-            "icons/devices.svg",
+            ActionIcon::Devices.path(),
             t!("Create and configure virtual devices here. Bind them on Graph input/output nodes."),
         ),
         _ => (
-            "icons/clock.svg",
+            ActionIcon::Clock.path(),
             t!("The clock overview groups every live stream by device. Start audio to see it."),
         ),
     };

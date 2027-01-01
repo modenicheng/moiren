@@ -123,7 +123,9 @@ pub(in crate::ui::pages::graph) fn paint_applications(
         let badge = frame.window_rect(layout.badge);
         let _ = paint.window.paint_svg(
             badge,
-            "icons/alert-triangle.svg".into(),
+            moiren_ui_kit::widgets::ActionIcon::AlertTriangle
+                .path()
+                .into(),
             None,
             TransformationMatrix::unit(),
             theme::status::DANGER,
@@ -351,7 +353,7 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
     } else {
         let _ = paint.window.paint_svg(
             app_icon,
-            "icons/app.svg".into(),
+            moiren_ui_kit::widgets::ActionIcon::App.path().into(),
             None,
             TransformationMatrix::unit(),
             if muted {
@@ -368,7 +370,9 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
                 row.handle.center() - point(icon_size / 2., icon_size / 2.),
                 size(icon_size, icon_size),
             )),
-            "icons/grip-vertical.svg".into(),
+            moiren_ui_kit::widgets::ActionIcon::GripVertical
+                .path()
+                .into(),
             None,
             TransformationMatrix::unit(),
             theme::fg::PRIMARY,
@@ -415,9 +419,9 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
                 size(icon_size, icon_size),
             )),
             if failed {
-                "icons/alert-triangle.svg"
+                moiren_ui_kit::widgets::ActionIcon::AlertTriangle.path()
             } else {
-                "icons/clock.svg"
+                moiren_ui_kit::widgets::ActionIcon::Clock.path()
             }
             .into(),
             None,

@@ -713,12 +713,12 @@ impl CanvasWorld {
                                 .iter()
                                 .find(|row| &row.endpoint_id == endpoint_id)
                                 .map_or(endpoint_id.clone(), |row| row.name.clone()),
-                            icon: "speaker",
+                            icon: "volume",
                             unbound: false,
                         },
                         None => BindingChip {
                             label: t!("Choose an output").to_string(),
-                            icon: "speaker",
+                            icon: "volume",
                             unbound: true,
                         },
                     });
@@ -1316,7 +1316,7 @@ pub(super) fn template_preview_card(
         NodeTemplate::Output => {
             card.binding = Some(BindingChip {
                 label: t!("Choose an output").into_owned(),
-                icon: "speaker",
+                icon: "volume",
                 unbound: true,
             });
             card.body_height += theme::card::CHIP_BODY_H;

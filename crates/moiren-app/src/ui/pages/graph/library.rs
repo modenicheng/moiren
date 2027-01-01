@@ -664,9 +664,9 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                         let key = key.clone();
                         let this = list_this.clone();
                         let icon = if *collapsed {
-                            "icons/chevron-right.svg"
+                            ActionIcon::ChevronRight.path()
                         } else {
-                            "icons/chevron-down.svg"
+                            ActionIcon::ChevronDown.path()
                         };
                         div()
                             .id(SharedString::from(format!("plugin-group-{row_index}")))

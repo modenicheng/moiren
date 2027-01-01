@@ -364,7 +364,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             .child(inspector_caption(t!("Connection")))
             .child(empty_state(
                 "route-inspector-empty",
-                "icons/arrows-horizontal.svg",
+                ActionIcon::ArrowsHorizontal.path(),
                 None,
                 message,
             ));

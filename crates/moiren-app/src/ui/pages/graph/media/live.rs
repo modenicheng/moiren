@@ -697,7 +697,7 @@ fn paint_loader(
             ),
             size(icon, icon),
         ),
-        "icons/loader-2.svg",
+        moiren_ui_kit::widgets::ActionIcon::Loader.path(),
         theme::fg::SECONDARY,
         scale,
         window,
@@ -1009,13 +1009,21 @@ fn paint_hover_dress(
             paint_icon(
                 frame,
                 row.handle,
-                "icons/grip-vertical.svg",
+                moiren_ui_kit::widgets::ActionIcon::GripVertical.path(),
                 grip,
                 scale,
                 window,
                 cx,
             );
-            paint_icon(frame, row.remove, "icons/x.svg", remove, scale, window, cx);
+            paint_icon(
+                frame,
+                row.remove,
+                moiren_ui_kit::widgets::ActionIcon::Cancel.path(),
+                remove,
+                scale,
+                window,
+                cx,
+            );
         });
         return;
     }
@@ -1037,7 +1045,7 @@ fn paint_hover_dress(
             paint_icon(
                 frame,
                 layout.import_files,
-                "icons/playlist-add.svg",
+                moiren_ui_kit::widgets::ActionIcon::PlaylistAdd.path(),
                 theme::fg::PRIMARY,
                 scale,
                 window,
@@ -1048,7 +1056,7 @@ fn paint_hover_dress(
             paint_icon(
                 frame,
                 layout.import_folder,
-                "icons/folder-plus.svg",
+                moiren_ui_kit::widgets::ActionIcon::FolderPlus.path(),
                 theme::fg::PRIMARY,
                 scale,
                 window,
@@ -1125,7 +1133,7 @@ fn paint_fading_grip(
                         paint_icon(
                             frame,
                             row.handle,
-                            "icons/grip-vertical.svg",
+                            moiren_ui_kit::widgets::ActionIcon::GripVertical.path(),
                             theme::fg::PRIMARY.opacity(alpha),
                             media_layout.scale,
                             window,
@@ -1134,7 +1142,7 @@ fn paint_fading_grip(
                         paint_icon(
                             frame,
                             row.remove,
-                            "icons/x.svg",
+                            moiren_ui_kit::widgets::ActionIcon::Cancel.path(),
                             theme::fg::SECONDARY.opacity(alpha),
                             media_layout.scale,
                             window,
@@ -1249,7 +1257,7 @@ fn paint_clear_hover(frame: &CanvasFrame, layout: &MediaLayout, window: &mut Win
             ),
             size(icon, icon),
         )),
-        "icons/clear-all.svg".to_string().into(),
+        moiren_ui_kit::widgets::ActionIcon::ClearAll.path().into(),
         None,
         TransformationMatrix::unit(),
         theme::fg::PRIMARY,
