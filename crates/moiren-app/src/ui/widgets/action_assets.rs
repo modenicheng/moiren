@@ -65,7 +65,6 @@ impl AssetSource for ActionAssets {
             "icons/repeat.svg" => Some(include_bytes!("../../../assets/icons/repeat.svg")),
             "icons/git-merge.svg" => Some(include_bytes!("../../../assets/icons/git-merge.svg")),
             "icons/clock.svg" => Some(include_bytes!("../../../assets/icons/clock.svg")),
-            "icons/speaker.svg" => Some(include_bytes!("../../../assets/icons/speaker.svg")),
             "icons/route.svg" => Some(include_bytes!("../../../assets/icons/route.svg")),
             "icons/devices.svg" => Some(include_bytes!("../../../assets/icons/devices.svg")),
             "icons/chevron-left.svg" => {
@@ -228,6 +227,19 @@ mod tests {
         ActionIcon::RepeatOnce,
         ActionIcon::Repeat,
         ActionIcon::ArrowsShuffle,
+        ActionIcon::Mic,
+        ActionIcon::ChevronLeft,
+        ActionIcon::ChevronRight,
+        ActionIcon::Playlist,
+        ActionIcon::Radio,
+        ActionIcon::ChartHistogram,
+        ActionIcon::Clock,
+        ActionIcon::GitMerge,
+        ActionIcon::ArrowsHorizontal,
+        ActionIcon::ArrowsMinimize,
+        ActionIcon::WaveSquare,
+        ActionIcon::Door,
+        ActionIcon::Wall,
     ];
 
     /// Every icon the node canvas and library can paint must resolve through
@@ -265,6 +277,22 @@ mod tests {
         }
     }
 
+    /// Every node-template glyph is also a named action icon, so a catalog
+    /// icon can be requested through `ActionIcon::path()` without a second
+    /// path literal.
+    #[test]
+    fn every_node_template_icon_is_an_action_icon() {
+        use crate::ui::pages::graph::node_catalog::NodeTemplate;
+
+        for template in NodeTemplate::ALL {
+            let path = format!("icons/{}.svg", template.icon());
+            assert!(
+                ACTION_ICONS.iter().any(|icon| icon.path() == path),
+                "node template icon lacks an ActionIcon variant: {path}"
+            );
+        }
+    }
+
     /// Reverse guard for the 2026-10 dead-asset prune (audit DC-3/DC-4): every
     /// svg kept in the embedded asset trees must be reachable from a real
     /// request site, and every enumerated request must resolve through this
@@ -298,7 +326,6 @@ mod tests {
             "chart-histogram",
             "list-details",
             "devices",
-            "speaker",
             "playlist",
         ];
         // Assets the node painter requests straight from figma-nodes/ without

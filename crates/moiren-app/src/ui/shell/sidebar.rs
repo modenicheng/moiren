@@ -344,9 +344,9 @@ pub(in crate::ui) fn edge_handle(
                 .right(px(-(HANDLE_WIDTH + 2.)))
                 .rounded_r(px(theme::RADIUS_MD)),
             if open {
-                "icons/chevron-left.svg"
+                ActionIcon::ChevronLeft
             } else {
-                "icons/chevron-right.svg"
+                ActionIcon::ChevronRight
             },
         ),
         Side::Right => (
@@ -354,9 +354,9 @@ pub(in crate::ui) fn edge_handle(
                 .left(px(-(HANDLE_WIDTH + 2.)))
                 .rounded_l(px(theme::RADIUS_MD)),
             if open {
-                "icons/chevron-right.svg"
+                ActionIcon::ChevronRight
             } else {
-                "icons/chevron-left.svg"
+                ActionIcon::ChevronLeft
             },
         ),
     };
@@ -381,7 +381,7 @@ pub(in crate::ui) fn edge_handle(
         .when_some(probe, |handle, probe| handle.child(probe))
         .child(
             component::Icon::default()
-                .path(icon)
+                .path(icon.path())
                 .size(px(theme::ICON_SM))
                 .text_color(theme::border::FOCUS),
         )

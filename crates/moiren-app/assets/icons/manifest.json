@@ -17,7 +17,7 @@
       "url": "https://api.iconify.design/tabler/app-window.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "c62634b3e1cd1fc4641b3ad06ea7fa97e15938009014827f643cf05e9d321832"
+      "sha256": "b96676a2cf5b2646a047c56bbb7355c865d2644c5ce0731078bf4d19a1afd80e"
     },
     {
       "file": "clock.svg",
@@ -25,7 +25,7 @@
       "url": "https://api.iconify.design/tabler/clock.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "92b3359f4c7857889dce5386b1bda59d88aa359e4d3e5fe11e75a7a0918aec8b"
+      "sha256": "785718eb672bd9dc9a48098dde8433b5eee0fb4b153ed08f9dda2a0a9afd80f9"
     },
     {
       "file": "devices.svg",
@@ -33,7 +33,7 @@
       "url": "https://api.iconify.design/tabler/devices.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "d6c1e3bb9798cbb8b7eda267750dbabb37558bc0a22ea803154992ce7e0f46ff"
+      "sha256": "8af178a298093fa8612bdbec824e7d6315118fe5b544c2e9483e574fd1452847"
     },
     {
       "file": "mic.svg",
@@ -41,7 +41,7 @@
       "url": "https://api.iconify.design/tabler/microphone.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "fefcf0af6f4f0d4e8b6776340fa9e8ee2416978a93e47b456a9731ed4dcc74b6"
+      "sha256": "94d150e3f9470ccc15c5204b10f0c38cc033f2502ecd1b2c140604e351e0c6d5"
     },
     {
       "file": "plus.svg",
@@ -49,7 +49,7 @@
       "url": "https://api.iconify.design/tabler/plus.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "879da7bf121ee1604d312eb0fd8dfcfe29dbba9d71a7b810c7539f8b14952883"
+      "sha256": "9d19b744c7200a835780348222a0156feaad5c0feff62ee0bc1a796ee2f5e7b4"
     },
     {
       "file": "route.svg",
@@ -57,7 +57,7 @@
       "url": "https://api.iconify.design/tabler/route.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "5bbf570aee21cd11ed36061083b36cb66fbc697133d1fe2c8ca39d19fafa71d7"
+      "sha256": "fe32928aa530e9f353f9657dac3f3c4d28a50c8f8a2221bc86503b7df342c740"
     },
     {
       "file": "sliders.svg",
@@ -65,15 +65,7 @@
       "url": "https://api.iconify.design/tabler/adjustments-horizontal.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "6871c5a5b782b4d307dd5ca95b23f9b5e8ee38dcc98ec40cd91e65d39985a53b"
-    },
-    {
-      "file": "speaker.svg",
-      "icon": "tabler:volume",
-      "url": "https://api.iconify.design/tabler/volume.svg",
-      "collection_version": "3.49.0",
-      "license": "MIT",
-      "sha256": "6802c3f779cfbe0fae617c13b851e09d69450fe6df849d47c328419578248412"
+      "sha256": "6b734a185b309bdbcb4c94b4ba0b2a6d1f493ef127a94abf6d80272aa0dd083d"
     },
     {
       "file": "wave.svg",
@@ -81,7 +73,7 @@
       "url": "https://api.iconify.design/tabler/wave-sine.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "0bd4f40b4dd7b9fe8ce32ac478fc0d5089242e445feea78437b965aeac55dfbc"
+      "sha256": "56c8875fbed9603b521fc7f8d7b580572bd5730006691d39192c4996b81248fb"
     },
     {
       "file": "radio.svg",
@@ -89,7 +81,7 @@
       "url": "https://api.iconify.design/tabler/radio.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "e714b779b5c5ce88b132a9652c9f1873674060f11b866ca5aff9b80656713733"
+      "sha256": "6ca83cdc06a873afebb336101a5f5f673eb51a0446418078924b6f87167c765d"
     },
     {
       "file": "git-merge.svg",
@@ -97,7 +89,7 @@
       "url": "https://api.iconify.design/tabler/git-merge.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "eb8b44f4c0ca8547a16712fc34cc7e6809e11f150e64b5ec83f968e77c403005"
+      "sha256": "65aca0c0c7ba37818f8967e7620e4a3ba716952eb453c2fa72ce19c1b1797467"
     },
     {
       "file": "activity.svg",
@@ -105,7 +97,7 @@
       "url": "https://api.iconify.design/tabler/activity.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "83b82389702d7efa2386108713d62f2cb89906fdd2f163e52dbb0e14f32a8f0f"
+      "sha256": "21448d128d36be18d5458adf1d3a9bdb62f1f6740f1cd626386d3e9fe434b613"
     },
     {
       "file": "hand-move.svg",
@@ -113,7 +105,7 @@
       "url": "https://api.iconify.design/tabler/hand-move.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "ce8ebf46b75613eb918839e12e68adaa613a25e33b1857be5c82c556c9a2af75"
+      "sha256": "0959086c33d604e6cbdb2ecde832c434a292b001723f02c18a8c783e471d28f0"
     },
     {
       "file": "zoom-scan.svg",
@@ -121,14 +113,14 @@
       "url": "https://api.iconify.design/tabler/zoom-scan.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "e9da5ec15c67f6d705ac72fba459946fb88adf720984e7a396e748fa78bea283"
+      "sha256": "cea40d5593813365ae82b4db207050cfdc17f8dc4253227a3eee071e8159d797"
     },
     {
       "file": "cursor-arrow.svg",
       "icon": "tabler:pointer-2",
       "url": "https://api.iconify.design/tabler/pointer-2.svg",
       "license": "MIT",
-      "sha256": "0b546e8fdbf500b8be8651e511983198fadfd075830a79d73c83f1e278daddf8",
+      "sha256": "079dbe24dda667658571294a9268c56d31901d298ba2c3868c0f125d6bfa5b7b",
       "note": "Fetched from Iconify without a recorded collection version; inherits the top-level collection_version under the fallback rule."
     },
     {
@@ -136,7 +128,7 @@
       "icon": "tabler:minus",
       "url": "https://api.iconify.design/tabler/minus.svg",
       "license": "MIT",
-      "sha256": "bc58412a29619dbe4ac736b2eae0e7ddc3de4f54a2fb65ae9fcf36e688702e2f",
+      "sha256": "9a2851abc6e05caec1dc5edd5149e3d8e7791473f2621f5f326abf7970503b77",
       "note": "Fetched from Iconify without a recorded collection version; inherits the top-level collection_version under the fallback rule."
     },
     {
@@ -175,7 +167,7 @@
       "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/loader-2.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "690b5b93244858b2268693bb1b62e1e6c0f56f0a129bdd0f3174e6017183f616"
+      "sha256": "38d5574dedf251b80794544151bf6accf6116e2d4ee94cf55db07c6a0f98c8d2"
     },
     {
       "file": "bolt-off.svg",
@@ -183,7 +175,7 @@
       "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/bolt-off.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "a852a58d7dda97869e4802be1d816c7d48ecbb345c8cf013c7b371d4a4ab4478"
+      "sha256": "e4afaa741e95d3c0fafa3f61a1e24f34e5e7d11e6c1b3fdf361806400fdfe095"
     },
     {
       "file": "cpu.svg",
@@ -191,7 +183,7 @@
       "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/cpu.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "dbe853a82b658fb17fd283afd3328ea6126d7202b79c34a21e6d05dae474956a"
+      "sha256": "f7744786223566a238c8a0d645a5c22da0e3902b8c2c5bd07778b150b5ceec2d"
     },
     {
       "file": "gauge.svg",
@@ -199,7 +191,7 @@
       "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/gauge.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "497c9731e2a402ec9dd68c1b2c5530671d28eb3c39499fd84fb9012074165ad9"
+      "sha256": "2ddf96bd23757bc45994e5e4d15df849447d9954bf0fc179df370a73cce06ee0"
     },
     {
       "file": "player-play.svg",
@@ -207,7 +199,7 @@
       "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/player-play.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "32e815409deefb0a378e1fdcb7e7463fe0ed8b9e99550fd6c24651202d1f9773"
+      "sha256": "8cd52c5d4276d097ff0d0267e04fc689f15a98dbf3891741fa89515cd2e3028e"
     },
     {
       "file": "player-stop.svg",
@@ -215,7 +207,7 @@
       "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/player-stop.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "dc88921398dbb7aac7124f8ab142dfa17a51a5aaf0785d32016a425689c689f4"
+      "sha256": "89bea16eae57ed8fa558a63a3576351f7d44f399504c4c3c7c11c87167fefd75"
     },
     {
       "file": "player-record.svg",
@@ -423,7 +415,7 @@
       "url": "https://api.iconify.design/tabler/chevron-left.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "fee03c200d48ea99bf1093b793f91e2b86582a5927a9edf154e87013f171cbab"
+      "sha256": "a4a9031fc709fb1d8b98361547e4ab71fd08b34be9448c96645f677c18df0f5b"
     },
     {
       "file": "chevron-right.svg",
@@ -431,7 +423,7 @@
       "url": "https://api.iconify.design/tabler/chevron-right.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "1c3e9daa4e2d24286ac42ac75cccb20f1ba03ea2eea9042d7aad04695450ff1b"
+      "sha256": "31befba0a2e5aabbd284b62a3548c76b78aaaef9e05986aa70cc3cc10ebe3e5c"
     },
     {
       "file": "repeat.svg",
@@ -439,7 +431,7 @@
       "url": "https://api.iconify.design/tabler/repeat.svg",
       "collection_version": "3.49.0",
       "license": "MIT",
-      "sha256": "e7abe09a550f154e5ca29010eb98c1b5518e66bfe75ce69b975d21360b268c3e"
+      "sha256": "85b9a6c8d8293ba8bd8880b29fe4ff31c2cc31b5bf59f2d87159641b5d886698"
     },
     {
       "file": "grip-vertical.svg",

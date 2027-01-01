@@ -56,6 +56,19 @@ pub enum ActionIcon {
     RepeatOnce,
     Repeat,
     ArrowsShuffle,
+    Mic,
+    ChevronLeft,
+    ChevronRight,
+    Playlist,
+    Radio,
+    ChartHistogram,
+    Clock,
+    GitMerge,
+    ArrowsHorizontal,
+    ArrowsMinimize,
+    WaveSquare,
+    Door,
+    Wall,
 }
 
 impl ActionIcon {
@@ -88,7 +101,7 @@ impl ActionIcon {
             Self::Trash => "icons/trash.svg",
             Self::Link => "icons/link.svg",
             Self::Unlink => "icons/unlink.svg",
-            Self::Volume => "icons/speaker.svg",
+            Self::Volume => "icons/volume.svg",
             Self::VolumeOff => "icons/volume-off.svg",
             Self::Check => "icons/check.svg",
             Self::Cancel => "icons/x.svg",
@@ -103,6 +116,19 @@ impl ActionIcon {
             Self::RepeatOnce => "icons/repeat-once.svg",
             Self::Repeat => "icons/repeat.svg",
             Self::ArrowsShuffle => "icons/arrows-shuffle.svg",
+            Self::Mic => "icons/mic.svg",
+            Self::ChevronLeft => "icons/chevron-left.svg",
+            Self::ChevronRight => "icons/chevron-right.svg",
+            Self::Playlist => "icons/playlist.svg",
+            Self::Radio => "icons/radio.svg",
+            Self::ChartHistogram => "icons/chart-histogram.svg",
+            Self::Clock => "icons/clock.svg",
+            Self::GitMerge => "icons/git-merge.svg",
+            Self::ArrowsHorizontal => "icons/arrows-horizontal.svg",
+            Self::ArrowsMinimize => "icons/arrows-minimize.svg",
+            Self::WaveSquare => "icons/wave-square.svg",
+            Self::Door => "icons/door.svg",
+            Self::Wall => "icons/wall.svg",
         }
     }
 
@@ -112,5 +138,17 @@ impl ActionIcon {
         Icon::default()
             .path(self.path())
             .with_size(Size::Size(px(controls::ICON)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `speaker.svg` was a second copy of the same Tabler volume glyph; the
+    /// volume action keeps pointing at the canonical file.
+    #[test]
+    fn volume_resolves_to_the_canonical_volume_glyph() {
+        assert_eq!(ActionIcon::Volume.path(), "icons/volume.svg");
     }
 }

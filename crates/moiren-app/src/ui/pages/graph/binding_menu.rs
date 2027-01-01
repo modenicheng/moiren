@@ -81,8 +81,8 @@ fn empty_row() -> Div {
 
 pub(in crate::ui) fn sink_group_heading(group: SinkGroup, empty: bool) -> Div {
     let (icon, title) = match group {
-        SinkGroup::Physical => ("icons/speaker.svg", t!("Physical outputs")),
-        SinkGroup::VirtualMicrophones => ("icons/mic.svg", t!("Virtual microphones")),
+        SinkGroup::Physical => (ActionIcon::Volume, t!("Physical outputs")),
+        SinkGroup::VirtualMicrophones => (ActionIcon::Mic, t!("Virtual microphones")),
     };
     div()
         .flex()
@@ -103,7 +103,7 @@ pub(in crate::ui) fn sink_group_heading(group: SinkGroup, empty: bool) -> Div {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(
                     component::Icon::default()
-                        .path(icon)
+                        .path(icon.path())
                         .size(px(theme::SPACE_3))
                         .text_color(theme::fg::SECONDARY),
                 )
