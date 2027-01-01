@@ -310,7 +310,7 @@ impl NodeTemplate {
             Self::ChannelSplitter => "route",
             Self::Bus => "git-merge",
             Self::Plugin => "sliders",
-            Self::Output => "speaker",
+            Self::Output => "volume",
             Self::Gain => "volume",
             Self::Balance => "arrows-horizontal",
             Self::Compressor => "arrows-minimize",

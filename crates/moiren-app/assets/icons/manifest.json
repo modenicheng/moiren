@@ -68,14 +68,6 @@
       "sha256": "6b734a185b309bdbcb4c94b4ba0b2a6d1f493ef127a94abf6d80272aa0dd083d"
     },
     {
-      "file": "speaker.svg",
-      "icon": "tabler:volume",
-      "url": "https://api.iconify.design/tabler/volume.svg",
-      "collection_version": "3.49.0",
-      "license": "MIT",
-      "sha256": "528e4f5db0e5260ecbc1fe8557cfdb18d7fefffaacba10b718694c31271a6ffb"
-    },
-    {
       "file": "wave.svg",
       "icon": "tabler:wave-sine",
       "url": "https://api.iconify.design/tabler/wave-sine.svg",

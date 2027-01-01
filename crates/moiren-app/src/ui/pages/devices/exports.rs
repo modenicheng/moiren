@@ -201,7 +201,7 @@ pub(super) fn list(shell: &StudioShell, cx: &Context<StudioShell>) -> Stateful<D
     if snapshot.exports.is_empty() {
         list = list.child(empty_state(
             "export-list-empty",
-            "icons/speaker.svg",
+            ActionIcon::Volume.path(),
             Some(t!("No virtual devices yet").into()),
             t!("Create one above; it starts unbound."),
         ));
