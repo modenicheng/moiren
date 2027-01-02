@@ -768,8 +768,14 @@ pub fn blend_opaque(fg: Hsla, bg: Hsla, alpha: f32) -> Hsla {
     .into()
 }
 
-/// Chooses dark or light primary and secondary ink guaranteed to contrast
-/// cleanly (WCAG AA >= 4.5:1) against an arbitrary solid background fill.
+/// Picks the higher-contrast of `fg::ON_DANGER` and `fg::ON_ACCENT` as the
+/// primary ink; the secondary ink is a 78% blend of the primary over `bg`
+/// when that candidate reaches WCAG AA (>= 4.5:1), otherwise it falls back
+/// to the primary. The AA guarantee covers only the current node tints and
+/// dark panel surfaces (see
+/// `contrasting_inks_meet_aa_for_node_tints_and_dark_surfaces`). Mid-luminance
+/// backgrounds such as `#787878` put both candidate inks below 4.5:1, so
+/// callers with any other background must verify contrast themselves.
 pub fn contrasting_inks(bg: Hsla) -> (Hsla, Hsla) {
     let primary = if contrast_ratio(fg::ON_DANGER, bg) >= contrast_ratio(fg::ON_ACCENT, bg) {
         fg::ON_DANGER
