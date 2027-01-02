@@ -2052,6 +2052,18 @@ fn splice_nodes(service: &mut ServiceGraph, kinds: &[NodeKind]) -> Vec<NodeId> {
     added
 }
 
+/// The default Sink strip starts muted; tests of downstream signal paths set
+/// it back to unity so the rendered output reflects the path under test.
+fn unmute_sink(service: &mut ServiceGraph) {
+    let (_, sink) = io_ids(service);
+    service
+        .edit(GraphEdit::SetMixer {
+            node: sink,
+            state: MixerState::default(),
+        })
+        .unwrap();
+}
+
 #[test]
 fn default_graph_is_direct_source_to_sink_and_mutes_sink_on_configure_session() {
     let mut service = ServiceGraph::default();
@@ -2088,6 +2100,24 @@ fn default_graph_is_direct_source_to_sink_and_mutes_sink_on_configure_session() 
     let summary = service.session_spec(None).unwrap();
     assert_eq!(summary.gain, 0.0);
     assert_eq!(summary.pan, -0.25);
+}
+
+#[test]
+fn default_graph_startup_is_muted_until_a_session_is_configured() {
+    let service = ServiceGraph::default();
+    let snapshot = service.snapshot();
+    let source = snapshot.node_of_kind(NodeKind::Source).unwrap().1;
+    let sink = snapshot.node_of_kind(NodeKind::Sink).unwrap().1;
+    assert_eq!(
+        source.mixer,
+        MixerState::default(),
+        "the source strip keeps the default mixer state"
+    );
+    assert_eq!(
+        sink.mixer.gain, 0.0,
+        "startup paths that skip configure_session must still start muted"
+    );
+    assert_eq!(sink.mixer.balance, 0.0);
 }
 
 fn render(service: &ServiceGraph) -> Vec<f32> {
@@ -2772,6 +2802,7 @@ fn candidate_edit_does_not_claim_native_application_and_stale_start_cannot_confi
 #[test]
 fn edited_gain_pan_and_edge_send_reach_real_compiled_audio() {
     let mut service = ServiceGraph::default();
+    unmute_sink(&mut service);
     let mid = splice_nodes(&mut service, &[NodeKind::Gain, NodeKind::Pan]);
     let (gain, pan) = (mid[0], mid[1]);
     service
@@ -2804,6 +2835,7 @@ fn edited_gain_pan_and_edge_send_reach_real_compiled_audio() {
 #[test]
 fn deleting_processors_and_reconnecting_a_direct_route_changes_audio() {
     let mut service = ServiceGraph::default();
+    unmute_sink(&mut service);
     let (source, sink) = io_ids(&service);
     let gain = splice_nodes(&mut service, &[NodeKind::Gain])[0];
     service
@@ -2924,6 +2956,7 @@ fn remove_nodes_is_one_atomic_edit_and_one_undo_step() {
 #[test]
 fn bus_input_and_additional_gain_nodes_are_compiled_with_individual_values() {
     let mut service = ServiceGraph::default();
+    unmute_sink(&mut service);
     let (source, sink) = io_ids(&service);
     let gain = splice_nodes(&mut service, &[NodeKind::Gain])[0];
     service
@@ -2998,6 +3031,7 @@ fn extra_source_prepares_from_the_primary_pair_without_mutating_active_state() {
 #[test]
 fn mono_and_swap_candidate_values_are_compiled_and_reject_other_node_kinds() {
     let mut service = ServiceGraph::default();
+    unmute_sink(&mut service);
     let (source, _) = io_ids(&service);
     let pan = splice_nodes(&mut service, &[NodeKind::Pan])[0];
     service

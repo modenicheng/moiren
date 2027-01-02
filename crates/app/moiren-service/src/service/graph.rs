@@ -497,7 +497,17 @@ impl Default for ServiceGraph {
                 pan: 0.0,
                 mono: false,
                 swap: false,
-                mixer: MixerState::default(),
+                // Startup stays muted until a session or the user sets a gain:
+                // paths that never call `configure_session` (ASIO, missing
+                // defaults) run this graph directly.
+                mixer: if node.kind() == NodeKind::Sink {
+                    MixerState {
+                        gain: 0.0,
+                        ..MixerState::default()
+                    }
+                } else {
+                    MixerState::default()
+                },
                 compressor: CompressorState::default(),
                 builtin: BuiltinState::for_kind(node.kind()),
                 source: (node.kind() == NodeKind::Source).then_some(InputSelection::Tone {

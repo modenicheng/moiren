@@ -1018,6 +1018,11 @@ fn asio_automatic_startup_runs_unbound_graph_until_a_driver_is_explicitly_bound(
     assert!(rig.c.core.desired().is_none());
     let sink = rig.node(NodeKind::Sink);
     let snapshot = rig.c.graph.snapshot();
+    assert_eq!(
+        snapshot.node_of_kind(NodeKind::Sink).unwrap().1.mixer.gain,
+        0.0,
+        "ASIO automatic startup runs the default graph muted without configure_session"
+    );
     assert!(
         snapshot
             .nodes
@@ -2300,6 +2305,15 @@ fn node_send_and_stereo_parameters_receive_actual_realtime_acks() {
     let mut r = Rig::new();
     let source = r.node(NodeKind::Source);
     let sink = r.node(NodeKind::Sink);
+    // Inserting explicit Gain/Pan nodes makes `configure_session` write the
+    // session gain there, so the Sink strip must be brought back to unity
+    // explicitly; the default Sink strip now starts muted.
+    r.c.graph
+        .edit(GraphEdit::SetMixer {
+            node: sink,
+            state: crate::service::MixerState::default(),
+        })
+        .unwrap();
     let edge = r.c.graph.snapshot().graph.edges()[0].id();
     r.c.graph.edit(GraphEdit::Disconnect(edge)).unwrap();
     r.c.graph
