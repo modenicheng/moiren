@@ -149,7 +149,7 @@ fn page_scroll(shell: &StudioShell) -> &ScrollHandle {
 }
 
 /// Fixed width of the Settings left navigation rail.
-const SETTINGS_RAIL_WIDTH: f32 = 196.;
+const SETTINGS_RAIL_WIDTH: f32 = moiren_ui_kit::widgets::navigation::SIDE_RAIL_WIDTH;
 
 pub(crate) fn mount(shell: &StudioShell, _window: &Window) -> AnyElement {
     let section = shell.settings.editor.section;
@@ -232,12 +232,8 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
     let this = cx.entity();
     let escape = this.clone();
     let close = this.clone();
-    let mut nav = div()
-        .flex()
-        .flex_col()
-        .gap(px(theme::SPACE_0_5))
-        .px(px(theme::SPACE_2))
-        .pt(px(theme::SPACE_1));
+    use moiren_ui_kit::widgets::navigation::{RailNavItem, SideRail};
+    let mut nav = div().flex().flex_col().gap(px(theme::SPACE_1));
     for (id, icon, title, section) in [
         (
             "settings-nav-audio",
@@ -267,34 +263,15 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
         let this = this.clone();
         let selected = shell.settings.editor.section == section;
         nav = nav.child(
-            div()
-                .id(SharedString::from(format!("{id}-row")))
-                .relative()
-                .child(
-                    button(id, title)
-                        .icon(icon)
-                        .full_width()
-                        .justify_start()
-                        .quiet_choice(selected)
-                        .on_click(move |_, _, cx| {
-                            this.update(cx, |shell, cx| {
-                                shell.settings.editor.section = section;
-                                shell.settings.menu = None;
-                                cx.notify();
-                            })
-                        }),
-                )
-                .when(selected, |row| {
-                    row.child(
-                        div()
-                            .absolute()
-                            .left(px(0.))
-                            .top(px(6.))
-                            .bottom(px(6.))
-                            .w(px(theme::ACCENT_BAR_W))
-                            .rounded(px(1.))
-                            .bg(theme::border::FOCUS),
-                    )
+            RailNavItem::new(id, title)
+                .icon(icon)
+                .active(selected)
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |shell, cx| {
+                        shell.settings.editor.section = section;
+                        shell.settings.menu = None;
+                        cx.notify();
+                    })
                 }),
         );
     }
@@ -338,41 +315,15 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                 })
                 .focus_trap("settings-focus-trap", &shell.settings.editor.focus)
                 .child(
-                    div()
-                        .id("settings-rail")
-                        .flex_none()
-                        .w(px(SETTINGS_RAIL_WIDTH))
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(theme::SPACE_3))
-                        .border_r_1()
-                        .border_color(theme::border::DEFAULT)
-                        .bg(theme::surface::CANVAS)
-                        .p(px(theme::SPACE_2))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .px(px(theme::SPACE_1))
-                                .child(heading(t!("Settings")))
-                                .child(
-                                    IconButton::new(
-                                        "close-settings",
-                                        t!("Close"),
-                                        ActionIcon::Close,
-                                    )
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            close.update(cx, |shell, cx| {
-                                                shell.close_settings(window, cx)
-                                            })
-                                        },
-                                    ),
-                                ),
+                    SideRail::new("settings-rail", t!("Settings"))
+                        .width(SETTINGS_RAIL_WIDTH)
+                        .header_action(
+                            IconButton::new("close-settings", t!("Close"), ActionIcon::Close)
+                                .on_click(move |_, window, cx| {
+                                    close.update(cx, |shell, cx| shell.close_settings(window, cx))
+                                }),
                         )
-                        .child(nav),
+                        .nav(nav),
                 )
                 .child(
                     div().flex_1().min_w_0().min_h_0().flex().flex_col().child(

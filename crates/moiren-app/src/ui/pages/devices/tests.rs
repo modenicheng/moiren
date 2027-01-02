@@ -66,11 +66,15 @@ fn device_lists_stay_centered_and_fit_the_page(cx: &mut gpui_kit::TestAppContext
     });
     for (width, height) in [(1440., 900.), (1024., 720.)] {
         cx.simulate_resize(size(px(width), px(height)));
-        for (tab, list_id) in [
-            (DeviceTab::Inputs, "device-list"),
-            (DeviceTab::Outputs, "device-list"),
-            (DeviceTab::Exports, "virtual-export-list"),
-            (DeviceTab::Clock, "device-list"),
+        for (tab, list_id, column_id) in [
+            (DeviceTab::Inputs, "device-list", "device-list-column"),
+            (DeviceTab::Outputs, "device-list", "device-list-column"),
+            (
+                DeviceTab::Exports,
+                "virtual-export-list",
+                "virtual-export-column",
+            ),
+            (DeviceTab::Clock, "device-list", "device-list-column"),
         ] {
             view.update(cx, |shell, cx| {
                 shell.devices.device_tab = tab;
@@ -78,7 +82,7 @@ fn device_lists_stay_centered_and_fit_the_page(cx: &mut gpui_kit::TestAppContext
             });
             cx.update(|window, cx| window.render_frame(cx));
             settle_panels(cx);
-            let (page, tabs, list, scrollbar) = cx.update(|window, _| {
+            let (page, rail, tabs, list, column, scrollbar) = cx.update(|window, _| {
                 assert!(window.try_find("refresh-devices").is_none());
                 let bar_id = if tab == DeviceTab::Exports {
                     "scrollbar-virtual-export-list"
@@ -87,28 +91,42 @@ fn device_lists_stay_centered_and_fit_the_page(cx: &mut gpui_kit::TestAppContext
                 };
                 (
                     window.find("devices-page").bounds(),
+                    window.find("devices-rail").bounds(),
                     window.find("devices-tabs").bounds(),
                     window.find(list_id).bounds(),
+                    window.find(column_id).bounds(),
                     window.find(bar_id).bounds(),
                 )
             });
+            assert!(
+                (rail.left() - page.left()).abs() <= px(1.),
+                "{tab:?} at {width}px: rail {rail:?} must hug page left edge {page:?}"
+            );
+            assert!(
+                tabs.left() >= rail.left() && tabs.right() <= rail.right(),
+                "{tab:?} at {width}px: tabs {tabs:?} must stay inside rail {rail:?}"
+            );
             assert_eq!(
                 scrollbar, list,
                 "{tab:?} at {width}px: scrollbar {scrollbar:?} must align with {list:?}"
             );
-            let available = page.size.width - px(2. * theme::SPACE_4);
+            assert!(
+                (list.left() - rail.right()).abs() <= px(1.),
+                "{tab:?} at {width}px: scroll container {list:?} must start at rail right edge {rail:?}"
+            );
+            assert!(
+                (scrollbar.right() - page.right()).abs() <= px(1.),
+                "{tab:?} at {width}px: scrollbar {scrollbar:?} must hug page right edge {page:?}"
+            );
+            let available = list.size.width - px(2. * theme::SPACE_4);
             let expected = available.min(px(theme::READING_COLUMN));
             assert!(
-                (list.size.width - expected).abs() <= px(1.),
-                "{tab:?} at {width}px: expected width {expected:?}, got {list:?}"
+                (column.size.width - expected).abs() <= px(1.),
+                "{tab:?} at {width}px: expected column width {expected:?}, got {column:?}"
             );
             assert!(
-                (list.center().x - page.center().x).abs() <= px(1.),
-                "{tab:?} at {width}px: list {list:?} is not centered in {page:?}"
-            );
-            assert!(
-                (tabs.center().x - page.center().x).abs() <= px(1.),
-                "{tab:?} at {width}px: tabs {tabs:?} are not centered in {page:?}"
+                (column.center().x - list.center().x).abs() <= px(1.),
+                "{tab:?} at {width}px: column {column:?} is not centered in {list:?}"
             );
         }
     }

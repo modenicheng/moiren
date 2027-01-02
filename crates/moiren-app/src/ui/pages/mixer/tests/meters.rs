@@ -1224,4 +1224,125 @@ fn mixer_meter_clicks_clear_the_clip_latch_while_the_signal_keeps_clipping(
     finish_service(runtime);
 }
 
+/// While a strip header is being dragged across a neighbor, the dragged strip
+/// must sit on top in `strip_layers`, the underlying strip's meter clip region
+/// must exclude the dragged strip's bounds so resting meters cannot bleed
+/// through, and the dragged strip's cached meter track bounds must follow the
+/// live spring/drag position.
+#[gpui_kit::test]
+fn mixer_strip_drag_occludes_underlying_meters_and_tracks_dragged_meter(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1600.), px(1000.)));
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
+        shell.chrome.inspector_open = false;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    settle_panels(cx);
+
+    let (under, dragged) = view.read_with(cx, |shell, _| {
+        (
+            shell.mixer.presentation.order[0],
+            shell.mixer.presentation.order[1],
+        )
+    });
+    let origin = cx.update(|window, _| {
+        window
+            .find(SharedString::from(format!("strip-header-{dragged:?}")))
+            .bounds()
+            .center()
+    });
+    let resting_track_before = view.read_with(cx, |shell, _| {
+        shell
+            .mixer
+            .geometry
+            .read()
+            .unwrap()
+            .track_bounds(dragged)
+            .expect("dragged strip track bounds")
+    });
+
+    // Drag strip 1 left by 70 px so it actively overlaps strip 0 without
+    // crossing the midpoint threshold yet, keeping order[0] underneath.
+    let target = origin - point(px(70.), px(0.));
+    cx.simulate_mouse_down(origin, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        origin - point(px(12.), px(0.)),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.simulate_mouse_move(target, Some(MouseButton::Left), Modifiers::default());
+    for _ in 0..8 {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.update(|window, cx| window.render_frame(cx));
+
+    assert!(
+        view.read_with(cx, |shell, _| shell.mixer.is_dragging()),
+        "strip drag must still be active"
+    );
+
+    let (under_idx, dragged_idx, under_clips, dragged_clips, dragged_layer, dragged_track) = view
+        .read_with(cx, |shell, _| {
+            let geometry = shell.mixer.geometry.read().unwrap();
+            let layers = geometry.strip_layers();
+            let under_idx = layers
+                .iter()
+                .position(|layer| layer.id == under)
+                .expect("underlying strip layer");
+            let dragged_idx = layers
+                .iter()
+                .position(|layer| layer.id == dragged)
+                .expect("dragged strip layer");
+            (
+                under_idx,
+                dragged_idx,
+                crate::ui::shell::mixer::page::visible_clips_for_layer(layers, under_idx),
+                crate::ui::shell::mixer::page::visible_clips_for_layer(layers, dragged_idx),
+                layers[dragged_idx],
+                geometry
+                    .track_bounds(dragged)
+                    .expect("live dragged track bounds"),
+            )
+        });
+
+    assert!(
+        dragged_idx > under_idx,
+        "dragged strip must paint after underlying strip ({dragged_idx} vs {under_idx})"
+    );
+    let dragged_visible = dragged_layer.bounds.intersect(&dragged_layer.mask.bounds);
+    for &clip in under_clips.as_slice() {
+        let overlap = clip.intersect(&dragged_visible);
+        assert!(
+            overlap.size.width <= px(0.) || overlap.size.height <= px(0.),
+            "underlying strip clip {clip:?} must not overlap dragged strip {dragged_visible:?}"
+        );
+    }
+    assert!(
+        dragged_clips
+            .as_slice()
+            .iter()
+            .any(|clip| clip.intersect(&dragged_track) == dragged_track),
+        "dragged strip clip region must cover its full track bounds {dragged_track:?}"
+    );
+    assert!(
+        dragged_track.left() < resting_track_before.left() - px(20.),
+        "dragged strip meter track must move left with the strip ({dragged_track:?} vs {resting_track_before:?})"
+    );
+    assert!(
+        dragged_track.left() >= dragged_layer.bounds.left()
+            && dragged_track.right() <= dragged_layer.bounds.right(),
+        "dragged track {dragged_track:?} must stay inside live strip {dragged_layer_bounds:?}",
+        dragged_layer_bounds = dragged_layer.bounds
+    );
+
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    finish_service(runtime);
+}
+
 // --- The sidechain `SC` tags --------------------------------------------------

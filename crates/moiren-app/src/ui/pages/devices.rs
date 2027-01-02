@@ -1,13 +1,13 @@
 use super::*;
 use crate::service::{DeviceRow, physical_device_backend};
-use crate::ui::WorkspaceTab;
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
 use crate::ui::state::{input_rows, is_virtual_endpoint, output_rows, physical_device_row};
-use crate::ui::widgets::layout::{CardShell, NoticeBlock, ReadingColumn, SectionTitle};
+use crate::ui::widgets::layout::{CardShell, NoticeBlock, ReadingColumn, RoutingTag, SectionTitle};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, overlay_scrollbar, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
 use moiren_engine::audio_config::AudioBackend;
+use moiren_engine::node::VirtualEndpointId;
 use moiren_i18n::t;
 use std::borrow::Cow;
 
@@ -98,22 +98,62 @@ impl CachedPanel for DevicesPanel {
     }
 }
 
-/// The devices page's cached splice. The Exports tab stays live: its list
-/// scrolls under the cached subtree, and a rebuild's scroll clamp resets the
-/// tracked offset between frames (the scroll-under-cache hazard in design
-/// 17) — until that has a framework-level answer, the tab keeps the
-/// rebuild-every-notify behavior it always had.
 /// The Devices page's shell-owned state (design 20 §4): the active tab and
 /// its selection, the export editor drafts, the page's scroll containers,
 /// and the cached DevicesPanel host.
 pub(crate) struct DevicesPageState {
     pub(crate) device_tab: DeviceTab,
     pub(crate) selected_device: Option<String>,
+    pub(crate) selected_export: Option<VirtualEndpointId>,
     pub(crate) export_controls: ExportControls,
     pub(crate) device_list_scroll: ScrollHandle,
     pub(crate) device_override_scroll: ScrollHandle,
     pub(crate) exports_scroll: ScrollHandle,
     pub(crate) panel: Entity<DevicesPanelHost>,
+}
+
+/// Leading 32×32 icon tile shared by physical device rows, virtual device rows,
+/// and the clock processing card.
+pub(super) fn device_icon_tile(icon: ActionIcon, tint: Hsla, selected: bool) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .size(px(theme::size::HIT_TARGET))
+        .items_center()
+        .justify_center()
+        .rounded(px(theme::RADIUS_SM))
+        .bg(if selected {
+            theme::surface::CANVAS
+        } else {
+            theme::surface::RAISED
+        })
+        .child(
+            component::Icon::default()
+                .path(icon.path())
+                .size(px(theme::ICON_MD))
+                .text_color(tint),
+        )
+}
+
+fn physical_row_count(snapshot: &crate::service::AppSnapshot, input: bool) -> usize {
+    let catalog = &snapshot.catalog;
+    let present = if input {
+        input_rows(catalog)
+    } else {
+        output_rows(catalog)
+    };
+    let saved = if input {
+        &snapshot.audio_settings.input_overrides
+    } else {
+        &snapshot.audio_settings.output_overrides
+    };
+    let offline = saved
+        .keys()
+        .filter(|id| {
+            !is_virtual_endpoint(catalog, id) && !present.iter().any(|r| &r.endpoint_id == *id)
+        })
+        .count();
+    present.len() + offline
 }
 
 pub(crate) fn mount(
@@ -122,24 +162,62 @@ pub(crate) fn mount(
     cx: &Context<StudioShell>,
 ) -> AnyElement {
     let state = shell.state.read(cx);
-    let catalog = &state.snapshot.catalog;
+    let snapshot = &state.snapshot;
+    let catalog = &snapshot.catalog;
+    let inputs_count = physical_row_count(snapshot, true);
+    let outputs_count = physical_row_count(snapshot, false);
+    let exports_count = snapshot.exports.len();
+    let clocks_count = crate::ui::presentation::native_timing_views(snapshot)
+        .streams
+        .len();
+    use moiren_ui_kit::widgets::navigation::{SIDE_RAIL_COMPACT_WIDTH, SIDE_RAIL_WIDTH, SideRail};
     let mut tabs = div()
         .id("devices-tabs")
         .role(Role::TabList)
         .flex()
-        .h_full()
-        .items_center()
+        .flex_col()
         .gap(px(theme::SPACE_1));
-    for (id, title, tab) in [
-        ("devices-inputs", t!("Inputs"), DeviceTab::Inputs),
-        ("devices-outputs", t!("Outputs"), DeviceTab::Outputs),
+    for (id, icon, title, tab, count) in [
+        (
+            "devices-inputs",
+            ActionIcon::Mic,
+            t!("Inputs"),
+            DeviceTab::Inputs,
+            Some((inputs_count, false)),
+        ),
+        (
+            "devices-outputs",
+            ActionIcon::Volume,
+            t!("Outputs"),
+            DeviceTab::Outputs,
+            Some((outputs_count, false)),
+        ),
         // Design 23 §3.1: exports are the user-visible "virtual devices";
         // the code identifiers keep the historical export names.
-        ("devices-exports", t!("Virtual devices"), DeviceTab::Exports),
-        ("devices-clock", t!("Clock"), DeviceTab::Clock),
+        (
+            "devices-exports",
+            ActionIcon::Plug,
+            t!("Virtual devices"),
+            DeviceTab::Exports,
+            (exports_count > 0).then_some((exports_count, false)),
+        ),
+        (
+            "devices-clock",
+            ActionIcon::Clock,
+            t!("Clock"),
+            DeviceTab::Clock,
+            (clocks_count > 0).then_some((clocks_count, true)),
+        ),
     ] {
-        tabs = tabs.child(devices_tab(shell, cx, id, title, tab));
+        tabs = tabs.child(devices_nav_item(shell, cx, id, icon, title, tab, count));
     }
+    let rail = SideRail::new("devices-rail", t!("Devices"))
+        .width(theme::compact(
+            shell.chrome.compact,
+            SIDE_RAIL_COMPACT_WIDTH,
+            SIDE_RAIL_WIDTH,
+        ))
+        .nav(tabs.gpui_test_observe());
     // Mount the active list's scrollbar outside the cached `DevicesPanel` so
     // hover and drag hitboxes stay live. The Exports tab stays uncached.
     let content = if shell.devices.device_tab == DeviceTab::Exports {
@@ -149,19 +227,15 @@ pub(crate) fn mount(
             ScrollbarAxis::Vertical,
             exports::list(shell, cx).gpui_test_observe(),
         )
-        .w_full()
-        .h_full()
-        .flex()
-        .flex_col()
+        .flex_1()
+        .min_w_0()
         .min_h_0()
         .into_any_element()
     } else {
         div()
             .relative()
-            .w_full()
-            .h_full()
-            .flex()
-            .flex_col()
+            .flex_1()
+            .min_w_0()
             .min_h_0()
             .child(
                 shell
@@ -177,27 +251,14 @@ pub(crate) fn mount(
             ))
             .into_any_element()
     };
-    div()
-        .id("devices-page")
-        .size_full()
+    let main = div()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .h_full()
         .flex()
         .flex_col()
-        .flex_1()
-        .min_h_0()
         .overflow_hidden()
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .h(px(theme::PAGE_TOOLBAR_HEIGHT))
-                .items_center()
-                .px(px(theme::SPACE_4))
-                .child(
-                    ReadingColumn::new()
-                        .h_full()
-                        .child(tabs.gpui_test_observe()),
-                ),
-        )
         .when_some(catalog.asio_error.clone(), |view, error| {
             let text = t!("ASIO discovery failed: %{error}", error = error).to_string();
             view.child(
@@ -211,16 +272,17 @@ pub(crate) fn mount(
                     .gpui_test_observe(),
             )
         })
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .justify_center()
-                .min_h_0()
-                .min_w_0()
-                .p(px(theme::SPACE_4))
-                .child(ReadingColumn::new().h_full().child(content)),
-        )
+        .child(content);
+    div()
+        .id("devices-page")
+        .size_full()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
+        .child(rail)
+        .child(main)
         .gpui_test_observe()
         .into_any_element()
 }
@@ -228,25 +290,33 @@ pub(crate) fn mount(
 fn list_body(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
     let state = shell.state.read(cx);
     let snapshot = &state.snapshot;
-    let mut list = div()
-        .id("device-list")
-        .size_full()
+    let mut column = div()
+        .id("device-list-column")
         .flex()
         .flex_col()
-        .gap(px(theme::SPACE_2))
-        .track_scroll(&shell.devices.device_list_scroll)
-        .restrict_scroll_to_axis()
-        .overflow_y_scroll()
-        .on_scroll_wheel(notify_owner(cx.entity()));
+        .w_full()
+        .min_w_0()
+        .gap(px(theme::SPACE_2));
     match shell.devices.device_tab {
         DeviceTab::Inputs | DeviceTab::Outputs => {
-            list = physical_device_list(shell, cx, list);
+            column = physical_device_list(shell, cx, column);
         }
         DeviceTab::Clock => {
-            list = list.child(heading(t!("Active audio clocks")));
             let views = crate::ui::presentation::native_timing_views(snapshot);
+            column = column.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(theme::SPACE_2))
+                    .pb(px(theme::SPACE_1))
+                    .child(heading(t!("Active audio clocks")))
+                    .when(!views.streams.is_empty(), |row| {
+                        row.child(badge(t!("Active"), theme::status::SUCCESS))
+                    }),
+            );
             if views.processing.is_none() && views.streams.is_empty() {
-                list = list.child(empty_state(
+                column = column.child(empty_state(
                     "clock-empty",
                     ActionIcon::Clock.path(),
                     None,
@@ -254,21 +324,81 @@ fn list_body(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement
                 ));
             } else {
                 if let Some((key, value)) = views.processing {
-                    list = list.child(
+                    column = column.child(
                         CardShell::stack()
                             .id("clock-processing")
                             .gap(px(theme::SPACE_2))
-                            .child(SectionTitle::group(key))
-                            .child(mono_caption(value)),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(theme::SPACE_3))
+                                    .child(device_icon_tile(
+                                        ActionIcon::Clock,
+                                        theme::status::INFO,
+                                        false,
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(theme::SPACE_0_5))
+                                            .child(SectionTitle::group(key))
+                                            .child(mono_caption(value)),
+                                    ),
+                            ),
                     );
                 }
                 for view in views.streams {
-                    list = list.child(
-                        CardShell::stack()
-                            .id(SharedString::from(format!("clock-stream-{:?}", view.node)))
+                    let node = view.node;
+                    let this = cx.entity();
+                    column = column.child(
+                        CardShell::group()
+                            .id(SharedString::from(format!("clock-stream-{node:?}")))
                             .gap(px(theme::SPACE_2))
-                            .child(heading(view.device_title.clone()))
-                            .child(caption(format!("{} / {}", view.node_label, view.role())))
+                            .pb(px(theme::SPACE_3))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(theme::SPACE_2))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(theme::SPACE_0_5))
+                                            .child(
+                                                heading(view.device_title.clone())
+                                                    .min_w_0()
+                                                    .truncate(),
+                                            )
+                                            .child(caption(format!(
+                                                "{} / {}",
+                                                view.node_label,
+                                                view.role()
+                                            ))),
+                                    )
+                                    .child(
+                                        button(
+                                            SharedString::from(format!("clock-reveal-{node:?}")),
+                                            t!("Locate in graph"),
+                                        )
+                                        .variant(ButtonVariant::Ghost)
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                this.update(cx, |shell, cx| {
+                                                    shell.reveal_node(node, cx)
+                                                });
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .child(hairline())
                             .children(
                                 view.rows
                                     .into_iter()
@@ -280,29 +410,47 @@ fn list_body(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement
         }
         DeviceTab::Exports => {}
     }
-    list.gpui_test_observe()
+    div()
+        .id("device-list")
+        .size_full()
+        .track_scroll(&shell.devices.device_list_scroll)
+        .restrict_scroll_to_axis()
+        .overflow_y_scroll()
+        .on_scroll_wheel(notify_owner(cx.entity()))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .px(px(theme::SPACE_4))
+                .py(px(theme::SPACE_6))
+                .child(ReadingColumn::new().child(column.gpui_test_observe())),
+        )
+        .gpui_test_observe()
 }
 
-/// The page's category tab: the shared quiet tab (the appbar navigation's
-/// language at page scale) carries the 2px accent underline while active and
-/// owns keyboard focus and Enter/Space activation, so the strip is one
-/// accessible, keyboard-reachable tab list.
-fn devices_tab(
+/// Left-rail navigation item matching Settings via the shared `RailNavItem`.
+fn devices_nav_item(
     shell: &StudioShell,
     cx: &Context<StudioShell>,
     id: &'static str,
+    icon: ActionIcon,
     title: impl Into<SharedString>,
     tab: DeviceTab,
+    count: Option<(usize, bool)>,
 ) -> impl IntoElement {
+    use moiren_ui_kit::widgets::navigation::RailNavItem;
     let active = shell.devices.device_tab == tab;
     let this = cx.entity();
-    WorkspaceTab::new(id, title)
-        .page()
+    RailNavItem::new(id, title)
+        .icon(icon)
+        .tab()
         .active(active)
+        .when_some(count, |item, (n, live)| item.count(n, live))
         .on_click(move |_, _, cx| {
             this.update(cx, |s, cx| {
                 s.devices.device_tab = tab;
                 s.devices.selected_device = None;
+                s.devices.selected_export = None;
                 cx.notify();
             })
         })
@@ -329,11 +477,11 @@ pub(super) fn mono_caption(text: impl Into<SharedString>) -> Div {
 }
 
 /// The read-only user rows shared by the device inspector and the virtual
-/// device card (design 23 §3.3/§3.4): who the candidate graph routes through
-/// `device`, with the engine's live stream facts under each running user and
-/// a jump to the node. The empty case stays with the caller — the two
-/// surfaces word it differently and the tests anchor their ids. `ids` maps a
-/// user node to its `(row id, reveal button id)`.
+/// device inspector (design 23 §3.3/§3.4): who the candidate graph routes
+/// through `device`, with the engine's live stream facts under each running
+/// user and a jump to the node. The empty case stays with the caller — the
+/// two surfaces word it differently and the tests anchor their ids. `ids`
+/// maps a user node to its `(row id, reveal button id)`.
 pub(super) fn user_rows(
     snapshot: &crate::service::AppSnapshot,
     device: &DeviceKey,
@@ -437,7 +585,18 @@ fn physical_device_list(
             });
         }
     }
-    let mut list = list;
+    let mut list = list.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(theme::SPACE_2))
+            .pb(px(theme::SPACE_1))
+            .child(heading(if input { t!("Inputs") } else { t!("Outputs") }))
+            .when(!rows.is_empty(), |header| {
+                header.child(mono_caption(available.to_string()))
+            }),
+    );
     if rows.is_empty() {
         return list.child(empty_state(
             "device-list-empty",
@@ -448,6 +607,13 @@ fn physical_device_list(
     }
     let timing = crate::ui::presentation::native_timing_views(snapshot);
     for (index, row) in rows.iter().enumerate() {
+        if available > 0 && index == available {
+            list = list.child(
+                div()
+                    .pt(px(theme::SPACE_2))
+                    .child(SectionTitle::caption(t!("Unavailable"))),
+            );
+        }
         let present = index < available;
         let backend = physical_device_backend(&row.endpoint_id);
         let inspected = shell.devices.selected_device.as_ref() == Some(&row.endpoint_id);
@@ -493,6 +659,15 @@ fn physical_device_list(
             &row.endpoint_id,
             input,
         );
+        let icon_tint = if live > 0 {
+            theme::status::SUCCESS
+        } else if !present {
+            theme::state::UNAVAILABLE
+        } else if default || bound_idle > 0 {
+            theme::fg::PRIMARY
+        } else {
+            theme::fg::MUTED
+        };
         let this = cx.entity();
         let id = row.endpoint_id.clone();
         let backend_title = t!(backend.title()).into_owned();
@@ -500,9 +675,25 @@ fn physical_device_list(
         list = list.child(
             div()
                 .id(SharedString::from(format!("device-row-{id}")))
+                .relative()
                 .w_full()
-                .bg(theme::surface::PANEL)
                 .rounded(px(theme::RADIUS_MD))
+                .border_1()
+                .border_color(if inspected {
+                    theme::border::FOCUS
+                } else if !present {
+                    theme::state::UNAVAILABLE
+                } else {
+                    theme::border::HAIRLINE
+                })
+                .bg(if inspected {
+                    theme::surface::RAISED
+                } else {
+                    theme::surface::PANEL
+                })
+                .px(px(theme::SPACE_3))
+                // 10 px vertical inset: compact row rhythm around the 32 px icon tile.
+                .py(px(10.))
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::surface::RAISED))
                 // Design 23 §3.2/R2: opening the detail view is the row's
@@ -511,103 +702,128 @@ fn physical_device_list(
                 .on_click(move |_, _, cx| {
                     this.update(cx, |shell, cx| shell.inspect_device(click_id.clone(), cx))
                 })
+                .when(inspected, |card| {
+                    card.child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(theme::SPACE_2))
+                            .bottom(px(theme::SPACE_2))
+                            .w(px(theme::ACCENT_BAR_W))
+                            .rounded(px(1.))
+                            .bg(theme::border::FOCUS),
+                    )
+                })
                 .child(
-                    CardShell::stack()
-                        .bg(theme::surface::TRANSPARENT)
-                        .gap(px(theme::SPACE_1_5))
-                        .py(px(theme::SPACE_3))
-                        .when(!present && !inspected, |card| {
-                            card.border_color(theme::state::UNAVAILABLE)
-                        })
-                        .when(inspected, |card| card.border_color(theme::border::FOCUS))
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(theme::SPACE_3))
+                        .child(device_icon_tile(
+                            if input {
+                                ActionIcon::Mic
+                            } else {
+                                ActionIcon::Volume
+                            },
+                            icon_tint,
+                            inspected,
+                        ))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
-                                .items_center()
-                                .gap(px(theme::SPACE_2))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        // Design 21 §2: Windows device names are
-                                        // unbounded user text — one line, ellipsized.
-                                        .child(heading(row.name.clone()).min_w_0().truncate()),
-                                )
-                                // Status facts first (what the device is doing),
-                                // config identity after (how it is set up); the
-                                // group hugs the row's right edge.
+                                .flex_col()
+                                .gap(px(theme::SPACE_0_5))
                                 .child(
                                     div()
                                         .flex()
-                                        .flex_wrap()
-                                        .flex_none()
                                         .items_center()
-                                        .justify_end()
                                         .gap(px(theme::SPACE_1_5))
-                                        .when(!present, |v| {
-                                            v.child(badge(t!("Unavailable"), theme::fg::MUTED))
-                                        })
-                                        .when(live > 0, |v| {
-                                            v.child(badge(
-                                                t!("In use ×%{count}", count = live),
-                                                theme::status::SUCCESS,
-                                            ))
-                                        })
-                                        .when(bound_idle > 0, |v| {
-                                            v.child(badge(
-                                                t!("Bound ×%{count}", count = bound_idle),
-                                                theme::fg::SECONDARY,
-                                            ))
-                                        })
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_role(theme::TextRole::Body)
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(if present {
+                                                    theme::fg::PRIMARY
+                                                } else {
+                                                    theme::fg::SECONDARY
+                                                })
+                                                .child(row.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "device-backend-{id}"
+                                                )))
+                                                .aria_label(backend_title.clone())
+                                                .child(RoutingTag::new(backend_title))
+                                                .gpui_test_observe(),
+                                        )
                                         .when(default, |v| {
-                                            v.child(badge(t!("Default"), theme::fg::SECONDARY))
-                                        })
-                                        .when(saved_override, |v| {
                                             v.child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "device-saved-override-{id}"
-                                                    )))
-                                                    .aria_label(t!("Override"))
-                                                    .child(badge(
-                                                        t!("Override"),
-                                                        theme::border::FOCUS,
-                                                    ))
-                                                    .gpui_test_observe(),
-                                            )
-                                        })
-                                        // A draft edit adds an explicit unsaved marker
-                                        // instead of relabeling the saved Override.
-                                        .when(unsaved, |v| {
-                                            v.child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "device-unsaved-{id}"
-                                                    )))
-                                                    .aria_label(t!("Unsaved edit"))
-                                                    .child(badge(
-                                                        t!("Unsaved edit"),
-                                                        theme::state::PENDING,
-                                                    ))
-                                                    .gpui_test_observe(),
+                                                RoutingTag::new(t!("Default"))
+                                                    .tone(theme::chip::SELECTED),
                                             )
                                         }),
-                                ),
+                                )
+                                .child(mono_caption(summary).min_w_0().truncate()),
                         )
                         .child(
                             div()
                                 .flex()
-                                .flex_wrap()
+                                .flex_none()
                                 .items_center()
-                                .gap(px(theme::SPACE_2))
+                                .gap(px(theme::SPACE_1_5))
+                                .when(!present, |v| {
+                                    v.child(badge(t!("Unavailable"), theme::fg::MUTED))
+                                })
+                                .when(live > 0, |v| {
+                                    v.child(badge(
+                                        t!("In use ×%{count}", count = live),
+                                        theme::status::SUCCESS,
+                                    ))
+                                })
+                                .when(bound_idle > 0, |v| {
+                                    v.child(badge(
+                                        t!("Bound ×%{count}", count = bound_idle),
+                                        theme::fg::SECONDARY,
+                                    ))
+                                })
+                                .when(saved_override, |v| {
+                                    v.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "device-saved-override-{id}"
+                                            )))
+                                            .aria_label(t!("Override"))
+                                            .child(badge(t!("Override"), theme::border::FOCUS))
+                                            .gpui_test_observe(),
+                                    )
+                                })
+                                .when(unsaved, |v| {
+                                    v.child(
+                                        div()
+                                            .id(SharedString::from(format!("device-unsaved-{id}")))
+                                            .aria_label(t!("Unsaved edit"))
+                                            .child(badge(t!("Unsaved edit"), theme::state::PENDING))
+                                            .gpui_test_observe(),
+                                    )
+                                })
                                 .child(
-                                    div()
-                                        .id(SharedString::from(format!("device-backend-{id}")))
-                                        .aria_label(backend_title.clone())
-                                        .child(badge(backend_title, theme::fg::SECONDARY))
-                                        .gpui_test_observe(),
-                                )
-                                .child(mono_caption(summary)),
+                                    component::Icon::default()
+                                        .path(ActionIcon::ChevronRight.path())
+                                        .size(px(theme::ICON_SM))
+                                        .text_color(if inspected {
+                                            theme::border::FOCUS
+                                        } else {
+                                            theme::fg::MUTED
+                                        })
+                                        .flex_none(),
+                                ),
                         ),
                 )
                 .gpui_test_observe(),
@@ -617,41 +833,59 @@ fn physical_device_list(
 }
 
 /// The devices page's inspector: the selected device's configuration and
-/// monitoring (design 23 §3.3), or one orienting sentence per tab when no
-/// device is selected.
+/// monitoring (design 23 §3.3), the selected virtual device's details, or a
+/// concise orienting panel per tab when nothing is selected.
 pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
-    if matches!(
-        shell.devices.device_tab,
-        DeviceTab::Inputs | DeviceTab::Outputs
-    ) {
-        if shell.devices.selected_device.is_some() {
-            return div()
-                .id("device-override-host")
-                .flex()
-                .flex_none()
-                .w_full()
-                .h_full()
-                .child(overrides::inspector(shell, cx))
-                .into_any_element();
+    match shell.devices.device_tab {
+        DeviceTab::Inputs | DeviceTab::Outputs => {
+            if shell.devices.selected_device.is_some() {
+                return div()
+                    .id("device-override-host")
+                    .flex()
+                    .flex_none()
+                    .w_full()
+                    .h_full()
+                    .child(overrides::inspector(shell, cx))
+                    .into_any_element();
+            }
+            inspector_hint(
+                shell,
+                ActionIcon::Devices.path(),
+                t!("Select a device to view its configuration and monitoring."),
+                cx,
+            )
         }
-        return inspector_hint(
-            shell,
-            ActionIcon::Devices.path(),
-            t!("Select a device to view its configuration and monitoring."),
-            cx,
-        );
+        DeviceTab::Exports => {
+            if let Some(id) = shell.devices.selected_export
+                && shell
+                    .state
+                    .read(cx)
+                    .snapshot
+                    .exports
+                    .iter()
+                    .any(|status| status.intent.endpoint_id == id)
+            {
+                return exports::inspector(shell, id, cx);
+            }
+            inspector_hint(
+                shell,
+                ActionIcon::Plug.path(),
+                t!(
+                    "Create and configure virtual devices here. Bind them on Graph input/output nodes."
+                ),
+                cx,
+            )
+        }
+        DeviceTab::Clock => panel_host(
+            panel("device-inspector", &shell.inspector.read(cx).scroll)
+                .child(inspector_caption(t!("Clock")))
+                .child(label(t!(
+                    "The clock overview groups every live stream by device. Start audio to see it."
+                )))
+                .gpui_test_observe(),
+        )
+        .into_any_element(),
     }
-    let (icon, sentence) = match shell.devices.device_tab {
-        DeviceTab::Exports => (
-            ActionIcon::Devices.path(),
-            t!("Create and configure virtual devices here. Bind them on Graph input/output nodes."),
-        ),
-        _ => (
-            ActionIcon::Clock.path(),
-            t!("The clock overview groups every live stream by device. Start audio to see it."),
-        ),
-    };
-    inspector_hint(shell, icon, sentence, cx)
 }
 
 fn inspector_hint(

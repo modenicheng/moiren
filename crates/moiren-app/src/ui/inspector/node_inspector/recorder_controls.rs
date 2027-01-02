@@ -9,6 +9,7 @@ use crate::ui::presentation::{recording_clock_text, recording_phase_colors, reco
 use crate::ui::widgets::layout::NoticeBlock;
 use moiren_engine::recorder::RecorderSettings;
 use moiren_recorder::{FLAC_MAX_LEVEL, FlacEncoding, MP3_BITRATE_KBPS, Mp3Encoding, Mp3Mode};
+use moiren_ui_kit::widgets::segmented::{Segment, SegmentedControl};
 
 fn recorder_step_row(
     key: &'static str,
@@ -93,9 +94,11 @@ fn recorder_mp3_controls(shell: &StudioShell, this: &Entity<StudioShell>) -> Sta
         let this = this.clone();
         move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
             this.update(cx, |shell, cx| {
-                shell.preferences.values.recording_mp3 = next;
-                shell.save_preferences_quiet(cx);
-                cx.notify();
+                if shell.preferences.values.recording_mp3 != next {
+                    shell.preferences.values.recording_mp3 = next;
+                    shell.save_preferences_quiet(cx);
+                    cx.notify();
+                }
             });
         }
     };
@@ -108,29 +111,30 @@ fn recorder_mp3_controls(shell: &StudioShell, this: &Entity<StudioShell>) -> Sta
         .flex()
         .flex_col()
         .gap(px(theme::SPACE_1_5));
-    let mut mode_row = div().id("recorder-mp3-mode").flex().gap(px(theme::SPACE_1));
-    mode_row = mode_row.child(
-        div().flex_1().child(
-            button("recorder-mp3-cbr", t!("CBR"))
-                .choice(matches!(mp3.mode, Mp3Mode::Cbr))
-                .full_width()
-                .on_click(persist(Mp3Encoding {
+    let mode_row = SegmentedControl::new("recorder-mp3-mode")
+        .fill(true)
+        .item(
+            Segment::new(
+                t!("CBR"),
+                matches!(mp3.mode, Mp3Mode::Cbr),
+                persist(Mp3Encoding {
                     mode: Mp3Mode::Cbr,
                     ..mp3
-                })),
-        ),
-    );
-    mode_row = mode_row.child(
-        div().flex_1().child(
-            button("recorder-mp3-vbr", t!("VBR"))
-                .choice(matches!(mp3.mode, Mp3Mode::Vbr { .. }))
-                .full_width()
-                .on_click(persist(Mp3Encoding {
+                }),
+            )
+            .id("recorder-mp3-cbr"),
+        )
+        .item(
+            Segment::new(
+                t!("VBR"),
+                matches!(mp3.mode, Mp3Mode::Vbr { .. }),
+                persist(Mp3Encoding {
                     mode: Mp3Mode::Vbr { quality },
                     ..mp3
-                })),
-        ),
-    );
+                }),
+            )
+            .id("recorder-mp3-vbr"),
+        );
     section = section.child(mode_row);
     match mp3.mode {
         Mp3Mode::Cbr => {
@@ -191,31 +195,9 @@ fn recorder_mp3_controls(shell: &StudioShell, this: &Entity<StudioShell>) -> Sta
     section
 }
 
-/// One recorder section: a hairline rule over its uppercase caption, then
-/// the section's rows SPACE_1_5 apart. The rule keeps SPACE_3
-/// of air above it — the column's own SPACE_2 gap plus this top padding.
+/// One recorder section: delegates to the shared [`inspector_group`].
 fn recorder_group(id: &'static str, title: &str) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .pt(px(theme::SPACE_1))
-        .gap(px(theme::SPACE_1_5))
-        .child(
-            div()
-                .w_full()
-                .h(px(theme::HAIRLINE_W))
-                .bg(theme::border::HAIRLINE),
-        )
-        .child(
-            div()
-                .id(id)
-                .gpui_test_observe()
-                // The group title reads as `LabelStrong` (audit 03 §3.3:
-                // 9 px → 12 / 16 / 700) in the faint color it keeps.
-                .text_role(theme::TextRole::LabelStrong)
-                .text_color(theme::fg::MUTED)
-                .child(title.to_owned()),
-        )
+    inspector_group(id, title)
 }
 
 /// The failed session's diagnostic: the raw engine error never
@@ -397,7 +379,7 @@ pub(super) fn controls(
     // Format: one segmented selector; the selected option carries the
     // primary skin, and the encoding knobs mount beneath it.
     let format = shell.recording_format();
-    let mut format_row = div().id("recorder-format").flex().gap(px(theme::SPACE_1));
+    let mut format_row = SegmentedControl::new("recorder-format").fill(true);
     for (key, selected, next_format) in [
         (
             "recorder-format-wav",
@@ -421,19 +403,24 @@ pub(super) fn controls(
             RecordingFormat::Flac => t!("FLAC"),
         };
         let this = this.clone();
-        format_row = format_row.child(div().flex_1().child(
-            button(key, label).choice(selected).full_width().on_click(
+        format_row = format_row.item(
+            Segment::new(
+                label,
+                selected,
                 move |_: &gpui_kit::ClickEvent,
                       _: &mut gpui_kit::Window,
                       cx: &mut gpui_kit::App| {
                     this.update(cx, |shell, cx| {
-                        shell.preferences.values.recording_format = next_format;
-                        shell.save_preferences_quiet(cx);
-                        cx.notify();
+                        if shell.preferences.values.recording_format != next_format {
+                            shell.preferences.values.recording_format = next_format;
+                            shell.save_preferences_quiet(cx);
+                            cx.notify();
+                        }
                     });
                 },
-            ),
-        ));
+            )
+            .id(key),
+        );
     }
     output = output.child(format_row);
     // Encoding knobs apply to the next encoded start, like the format itself.

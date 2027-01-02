@@ -10,12 +10,13 @@ use moiren_i18n::t;
 
 use super::*;
 use crate::ui::monitoring::perf::ThreadRow;
+use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
+use gpui_kit::base::ScrollbarAxis;
 use moiren_threads::ThreadClass;
 
 /// One second of one-minute history per point.
 const HISTORY_LEN: usize = crate::ui::monitoring::perf::HISTORY_LEN;
 const STRIP_HEIGHT: f32 = 16.;
-const CPU_COLUMN: f32 = 52.;
 const MARK_WIDTH: f32 = 2.;
 /// The XRUN strip's window: now sits at its right edge.
 const STRIP_WINDOW: Duration = Duration::from_secs(60);
@@ -25,7 +26,7 @@ fn panel_width(item: StatusItem) -> f32 {
         StatusItem::Engine => 280.,
         StatusItem::Clock => 320.,
         StatusItem::Xrun => 300.,
-        StatusItem::Perf => 360.,
+        StatusItem::Perf => 384.,
         StatusItem::Format => 320.,
     }
 }
@@ -103,7 +104,7 @@ fn header(
         .child(
             div()
                 .flex_none()
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_role(theme::TextRole::LabelStrong)
                 .text_color(theme::fg::PRIMARY)
                 .child(title.into()),
         )
@@ -147,6 +148,8 @@ fn kv(key: impl Into<SharedString>, value: impl Into<SharedString>) -> AnyElemen
 /// A hairline separating the readouts from the chart.
 fn divider() -> AnyElement {
     div()
+        .flex_none()
+        .w_full()
         .h(px(theme::HAIRLINE_W))
         .bg(theme::border::HAIRLINE)
         .into_any_element()
@@ -470,149 +473,618 @@ fn xrun_strip(ages: Vec<f32>) -> AnyElement {
 
 // --- Performance ------------------------------------------------------------
 
-/// The per-thread row's fixed columns: the rate figure and the CPU share.
-const RATE_COLUMN: f32 = 62.;
-/// The over-budget count column: a "!" marker plus the window's count.
-const WARN_COLUMN: f32 = 30.;
-/// The two sparklines' height: a quarter of the old system chart, enough to
-/// read a shape without owning the panel.
-const MINI_CHART_HEIGHT: f32 = 28.;
+/// Telemetry chart height inside the performance panel.
+const PERF_CHART_HEIGHT: f32 = 76.;
+/// Max height of the scrollable per-thread table inside the performance panel.
+const PERF_LIST_MAX_HEIGHT: f32 = 240.;
+/// Inline micro-bar width inside each thread row.
+const UTIL_BAR_W: f32 = 28.;
+/// Right-aligned CPU% column width.
+const PERF_CPU_COLUMN: f32 = 42.;
+
+fn chart_ceiling(peak: f32) -> f32 {
+    let target = (peak * 1.25).max(10.);
+    if target <= 10. {
+        10.
+    } else if target <= 25. {
+        25.
+    } else if target <= 50. {
+        50.
+    } else {
+        100.
+    }
+}
+
+fn perf_kpi(
+    label_text: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    accent: Hsla,
+    sub: impl Into<SharedString>,
+) -> AnyElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .px(px(theme::SPACE_2))
+        .py(px(6.))
+        .rounded(px(theme::RADIUS_SM))
+        .bg(theme::surface::CANVAS)
+        .border_1()
+        .border_color(theme::border::HAIRLINE)
+        .child(
+            div()
+                .truncate()
+                .text_role(theme::TextRole::MetricXs)
+                .text_color(theme::fg::MUTED)
+                .child(label_text.into()),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_role(theme::TextRole::MetricSm)
+                .font_weight(FontWeight::BOLD)
+                .text_color(accent)
+                .child(value.into()),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_role(theme::TextRole::MetricXs)
+                .text_color(theme::fg::MUTED)
+                .child(sub.into()),
+        )
+        .into_any_element()
+}
+
+fn legend_dot(label_text: impl Into<SharedString>, color: Hsla) -> AnyElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .child(div().flex_none().size(px(6.)).rounded_full().bg(color))
+        .child(
+            div()
+                .text_role(theme::TextRole::MetricXs)
+                .text_color(theme::fg::MUTED)
+                .child(label_text.into()),
+        )
+        .into_any_element()
+}
 
 fn perf(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
     let this = cx.entity();
     let dsp = shell.state.read(cx).runtime.dsp();
     let threads = shell.chrome.perf.threads();
-    let mut body = vec![header(
-        t!("Performance"),
-        Some(
-            t!("Moiren's own threads, refreshed every second")
-                .into_owned()
-                .into(),
-        ),
-        Some(
-            ActionButton::new("status-perf-reset", t!("Reset"))
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Small)
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |shell, cx| {
-                        shell.chrome.perf.reset_threads();
-                        cx.notify();
-                    })
-                })
-                .into_any_element(),
-        ),
-    )];
-    if !threads.sampled() {
-        body.push(note(t!("Sampling…")));
-    } else if !threads.os_data() {
-        body.push(note(t!("Thread CPU sampling is Windows-only")));
-    }
     let thread_rows = threads.rows();
-    let rt: Vec<_> = thread_rows
-        .iter()
-        .filter(|row| row.class == ThreadClass::Rt)
-        .collect();
-    if !rt.is_empty() {
-        // The RT group collapses on its own when the session stops: the
-        // threads exit, their registry rows go, and no zombie rows remain.
-        body.push(group_caption(t!("Realtime threads")));
-        body.extend(rt.iter().map(|row| thread_row(row)));
-        body.push(mini_chart(
-            threads.master_history().iter().copied().collect(),
-        ));
-    }
-    let control: Vec<_> = thread_rows
-        .iter()
-        .filter(|row| row.class == ThreadClass::Control)
-        .collect();
-    if !control.is_empty() {
-        body.push(group_caption(t!("Control threads")));
-        body.extend(control.iter().map(|row| thread_row(row)));
-    }
-    let ui: Vec<_> = thread_rows
-        .iter()
-        .filter(|row| row.class == ThreadClass::Ui)
-        .collect();
-    if !ui.is_empty() {
-        body.push(group_caption(t!("User interface")));
-        body.extend(ui.iter().map(|row| thread_row(row)));
-    }
-    body.push(group_caption(t!("Plugin host")));
-    let plugins: Vec<_> = thread_rows
-        .iter()
-        .filter(|row| row.class == ThreadClass::Plugin)
-        .collect();
-    if plugins.is_empty() {
-        // The Phase 3 slot: a placeholder, not a dead row — plugin host
-        // threads will appear here as they register.
-        body.push(note(t!("No plugin host thread")));
-    } else {
-        body.extend(plugins.iter().map(|row| thread_row(row)));
-    }
-    let (other_percent, other_threads) = threads.other();
-    if other_threads > 0 {
-        body.push(group_caption(t!("Other threads")));
-        body.push(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(theme::SPACE_2))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(theme::fg::SECONDARY)
-                        .child(t!("%{count} unnamed", count = other_threads)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .font_family(theme::FONT_MONO)
-                        .text_color(theme::fg::SECONDARY)
-                        .child(
-                            other_percent
-                                .map(|percent| format!("{percent:.1}%"))
-                                .unwrap_or_else(|| "—".into()),
-                        ),
-                )
-                .into_any_element(),
-        );
-        if threads.native_callbacks_advanced() {
-            body.push(note(t!("Includes the driver-owned ASIO callback thread")));
-        }
-    }
-    body.push(divider());
-    // The bottom totals: Moiren's own threads first, then the machine (the
-    // retained system accounting, downgraded to one line — DWM and audiodg
-    // competing for cores are invisible from inside the process).
     let own_total = thread_rows
         .iter()
         .filter_map(|row| row.cpu_percent)
         .sum::<f32>();
-    body.push(kv(t!("Moiren threads"), format!("{own_total:.1}%")));
-    body.push(kv(
-        t!("Total CPU / last 60 s"),
-        shell
-            .chrome
-            .perf
-            .current()
-            .map(|percent| format!("{percent:.1}%"))
-            .unwrap_or_else(|| "—".into()),
-    ));
-    body.push(mini_chart(
-        shell.chrome.perf.history().iter().copied().collect(),
-    ));
-    if let Some(load) = dsp {
-        body.push(kv(
+    let any_cpu = thread_rows.iter().any(|row| row.cpu_percent.is_some());
+    let rt_rows: Vec<&ThreadRow> = {
+        let mut list: Vec<_> = thread_rows
+            .iter()
+            .filter(|row| row.class == ThreadClass::Rt)
+            .collect();
+        list.sort_by(|a, b| {
+            b.cpu_percent
+                .unwrap_or(-1.)
+                .total_cmp(&a.cpu_percent.unwrap_or(-1.))
+        });
+        list
+    };
+    let rt_total: Option<f32> = rt_rows
+        .iter()
+        .any(|row| row.cpu_percent.is_some())
+        .then(|| rt_rows.iter().filter_map(|r| r.cpu_percent).sum());
+    let control_rows: Vec<&ThreadRow> = {
+        let mut list: Vec<_> = thread_rows
+            .iter()
+            .filter(|row| row.class == ThreadClass::Control)
+            .collect();
+        list.sort_by(|a, b| {
+            b.cpu_percent
+                .unwrap_or(-1.)
+                .total_cmp(&a.cpu_percent.unwrap_or(-1.))
+        });
+        list
+    };
+    let ui_rows: Vec<&ThreadRow> = {
+        let mut list: Vec<_> = thread_rows
+            .iter()
+            .filter(|row| row.class == ThreadClass::Ui)
+            .collect();
+        list.sort_by(|a, b| {
+            b.cpu_percent
+                .unwrap_or(-1.)
+                .total_cmp(&a.cpu_percent.unwrap_or(-1.))
+        });
+        list
+    };
+    let plugin_rows: Vec<&ThreadRow> = {
+        let mut list: Vec<_> = thread_rows
+            .iter()
+            .filter(|row| row.class == ThreadClass::Plugin)
+            .collect();
+        list.sort_by(|a, b| {
+            b.cpu_percent
+                .unwrap_or(-1.)
+                .total_cmp(&a.cpu_percent.unwrap_or(-1.))
+        });
+        list
+    };
+
+    let moiren_hist: Vec<f32> = threads.moiren_history().iter().copied().collect();
+    let rt_hist: Vec<f32> = threads.master_history().iter().copied().collect();
+    let dsp_hist: Vec<f32> = shell.chrome.perf.dsp_history().iter().copied().collect();
+    let sys_hist: Vec<f32> = shell.chrome.perf.history().iter().copied().collect();
+    let peak = moiren_hist
+        .iter()
+        .chain(rt_hist.iter())
+        .chain(dsp_hist.iter())
+        .copied()
+        .fold(0.0_f32, f32::max);
+    let fg_max = chart_ceiling(peak);
+
+    let kpis = div()
+        .flex()
+        .w_full()
+        .gap(px(theme::SPACE_1_5))
+        .child(perf_kpi(
+            t!("Moiren threads"),
+            if any_cpu {
+                format!("{own_total:.1}%")
+            } else {
+                "—".into()
+            },
+            theme::signal::INPUT,
+            rt_total
+                .map(|pct| format!("RT {pct:.1}%"))
+                .unwrap_or_else(|| "RT —".into()),
+        ))
+        .child(perf_kpi(
             t!("DSP load"),
-            t!(
-                "%{average} avg / %{peak} peak",
-                average = format!("{:.1}%", load.average),
-                peak = format!("{:.1}%", load.peak)
-            ),
-        ));
+            dsp.map(|l| format!("{:.1}%", l.average))
+                .unwrap_or_else(|| "—".into()),
+            theme::border::FOCUS,
+            dsp.map(|l| t!("Peak %{peak}", peak = format!("{:.1}%", l.peak)).into_owned())
+                .unwrap_or_else(|| "—".into()),
+        ))
+        .child(perf_kpi(
+            t!("System CPU"),
+            shell
+                .chrome
+                .perf
+                .current()
+                .map(|pct| format!("{pct:.1}%"))
+                .unwrap_or_else(|| "—".into()),
+            theme::fg::PRIMARY,
+            "60 s",
+        ))
+        .into_any_element();
+
+    let legend = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(theme::SPACE_2))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(theme::SPACE_2))
+                .child(legend_dot("Moiren", theme::signal::INPUT))
+                .child(legend_dot("DSP", theme::border::FOCUS))
+                .child(legend_dot("RT", theme::node::SOURCE))
+                .child(legend_dot(t!("System"), theme::fg::MUTED)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_role(theme::TextRole::MetricXs)
+                .text_color(theme::fg::MUTED)
+                .child(format!("0–{fg_max:.0}%")),
+        )
+        .into_any_element();
+
+    let chart = div()
+        .w_full()
+        .rounded(px(theme::RADIUS_SM))
+        .bg(theme::surface::CANVAS)
+        .border_1()
+        .border_color(theme::border::DEFAULT)
+        .overflow_hidden()
+        .child(perf_chart(moiren_hist, dsp_hist, rt_hist, sys_hist, fg_max))
+        .into_any_element();
+
+    let mut list_items = div()
+        .id("status-perf-list")
+        .w_full()
+        .max_h(px(PERF_LIST_MAX_HEIGHT))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .overflow_y_scroll()
+        .track_scroll(&shell.chrome.perf_scroll)
+        .restrict_scroll_to_axis()
+        .on_scroll_wheel(notify_owner(cx.entity()));
+
+    if !threads.sampled() {
+        list_items = list_items.child(note(t!("Sampling…")));
+    } else if !threads.os_data() {
+        list_items = list_items.child(note(t!("Thread CPU sampling is Windows-only")));
     }
-    body
+    let mut has_group = false;
+    let push_group = |list: Stateful<Div>,
+                      has_group: &mut bool,
+                      title: SharedString,
+                      rows: &[&ThreadRow],
+                      empty_note: Option<SharedString>| {
+        let subtotal: Option<f32> = rows
+            .iter()
+            .any(|row| row.cpu_percent.is_some())
+            .then(|| rows.iter().filter_map(|row| row.cpu_percent).sum());
+        let mut out = list
+            .when(*has_group, |el| el.child(div().pt(px(4.)).child(divider())))
+            .child(group_header(title, subtotal));
+        *has_group = true;
+        if let Some(msg) = empty_note.filter(|_| rows.is_empty()) {
+            out = out.child(
+                div()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .text_role(theme::TextRole::MetricXs)
+                    .text_color(theme::fg::MUTED)
+                    .child(msg),
+            );
+        } else {
+            for row in rows {
+                out = out.child(thread_row(row, fg_max));
+            }
+        }
+        out
+    };
+    if !rt_rows.is_empty() {
+        list_items = push_group(
+            list_items,
+            &mut has_group,
+            t!("Realtime threads").into_owned().into(),
+            &rt_rows,
+            None,
+        );
+    }
+    if !control_rows.is_empty() {
+        list_items = push_group(
+            list_items,
+            &mut has_group,
+            t!("Control threads").into_owned().into(),
+            &control_rows,
+            None,
+        );
+    }
+    if !ui_rows.is_empty() {
+        list_items = push_group(
+            list_items,
+            &mut has_group,
+            t!("User interface").into_owned().into(),
+            &ui_rows,
+            None,
+        );
+    }
+    list_items = push_group(
+        list_items,
+        &mut has_group,
+        t!("Plugin host").into_owned().into(),
+        &plugin_rows,
+        Some(t!("No plugin host thread").into_owned().into()),
+    );
+    let (other_percent, other_threads) = threads.other();
+    if other_threads > 0 {
+        list_items = list_items
+            .child(div().pt(px(4.)).child(divider()))
+            .child(other_row(other_threads, other_percent, fg_max));
+        if threads.native_callbacks_advanced() {
+            list_items =
+                list_items.child(note(t!("Includes the driver-owned ASIO callback thread")));
+        }
+    }
+
+    let list_region = scroll_region(
+        "scrollbar-status-perf",
+        &shell.chrome.perf_scroll,
+        ScrollbarAxis::Vertical,
+        list_items.gpui_test_observe(),
+    )
+    .w_full()
+    .into_any_element();
+
+    vec![
+        header(
+            t!("Performance"),
+            Some(t!("Last 60 s · 1 Hz").into_owned().into()),
+            Some(
+                ActionButton::new("status-perf-reset", t!("Reset"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |shell, cx| {
+                            shell.chrome.perf.reset_threads();
+                            cx.notify();
+                        })
+                    })
+                    .into_any_element(),
+            ),
+        ),
+        kpis,
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(legend)
+            .child(chart)
+            .into_any_element(),
+        list_region,
+    ]
+}
+
+fn group_header(title: SharedString, subtotal: Option<f32>) -> AnyElement {
+    div()
+        .h(px(18.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(theme::SPACE_2))
+        .child(
+            div()
+                .text_role(theme::TextRole::MetricXs)
+                .text_color(theme::fg::MUTED)
+                .child(title),
+        )
+        .when_some(subtotal, |row, pct| {
+            row.child(
+                div()
+                    .flex_none()
+                    .text_role(theme::TextRole::MetricXs)
+                    .text_color(theme::fg::MUTED)
+                    .child(format!("{pct:.1}%")),
+            )
+        })
+        .into_any_element()
+}
+
+fn util_bar(percent: Option<f32>, max_percent: f32, color: Hsla) -> AnyElement {
+    let frac = percent
+        .map(|pct| (pct / max_percent.max(1.)).clamp(0., 1.))
+        .unwrap_or(0.);
+    div()
+        .flex_none()
+        .w(px(UTIL_BAR_W))
+        .h(px(4.))
+        .rounded(px(2.))
+        .overflow_hidden()
+        .bg(theme::meter::TRACK)
+        .when(frac > 0., |track| {
+            track.child(div().h_full().w(relative(frac)).bg(color))
+        })
+        .into_any_element()
+}
+
+fn other_row(count: usize, percent: Option<f32>, fg_max: f32) -> AnyElement {
+    div()
+        .h(px(22.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(6.))
+                .rounded_full()
+                .bg(theme::fg::DISABLED),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_role(theme::TextRole::Label)
+                .text_color(theme::fg::SECONDARY)
+                .child(format!(
+                    "{} · {}",
+                    t!("Other threads"),
+                    t!("%{count} unnamed", count = count)
+                )),
+        )
+        .child(util_bar(percent, fg_max, theme::fg::MUTED))
+        .child(
+            div()
+                .flex_none()
+                .w(px(PERF_CPU_COLUMN))
+                .flex()
+                .justify_end()
+                .text_role(theme::TextRole::MetricXs)
+                .text_color(theme::fg::SECONDARY)
+                .child(
+                    percent
+                        .map(|pct| format!("{pct:.1}%"))
+                        .unwrap_or_else(|| "—".into()),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Compact single-line thread row: colored dot, name, inline combined
+/// rate/detail, micro utilization bar, CPU%, and conditional over-budget pill.
+fn thread_row(row: &ThreadRow, fg_max: f32) -> AnyElement {
+    let dot = match row.class {
+        ThreadClass::Rt => theme::node::SOURCE,
+        ThreadClass::Ui => theme::border::FOCUS,
+        ThreadClass::Control | ThreadClass::Plugin => theme::fg::MUTED,
+    };
+    let meta = match (row.rate, row.detail.as_deref()) {
+        (Some(rate), Some(detail)) => Some(format!("{rate:.0}/s · {detail}")),
+        (Some(rate), None) => Some(format!("{rate:.0}/s")),
+        (None, Some(detail)) => Some(detail.to_owned()),
+        (None, None) => None,
+    };
+    let cpu = row
+        .cpu_percent
+        .map(|percent| format!("{percent:.1}%"))
+        .unwrap_or_else(|| "—".into());
+    div()
+        .h(px(22.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_role(theme::TextRole::Label)
+                .text_color(theme::fg::PRIMARY)
+                .child(row.name.clone()),
+        )
+        .when_some(meta, |r, text| {
+            r.child(
+                div()
+                    .flex_none()
+                    .text_role(theme::TextRole::MetricXs)
+                    .text_color(theme::fg::MUTED)
+                    .child(text),
+            )
+        })
+        .child(util_bar(row.cpu_percent, fg_max, dot))
+        .child(
+            div()
+                .flex_none()
+                .w(px(PERF_CPU_COLUMN))
+                .flex()
+                .justify_end()
+                .text_role(theme::TextRole::MetricXs)
+                .text_color(if row.cpu_percent.is_some_and(|pct| pct > 0.) {
+                    theme::fg::PRIMARY
+                } else {
+                    theme::fg::MUTED
+                })
+                .child(cpu),
+        )
+        .when(row.over_budget > 0, |r| {
+            r.child(
+                div()
+                    .flex_none()
+                    .px(px(4.))
+                    .rounded(px(theme::RADIUS_SM))
+                    .bg(theme::soft(theme::status::WARNING))
+                    .text_role(theme::TextRole::MetricXs)
+                    .text_color(theme::status::WARNING)
+                    .child(format!("!{}", row.over_budget)),
+            )
+        })
+        .into_any_element()
+}
+
+/// Multi-series telemetry chart over the last 60 seconds: muted System CPU
+/// context on a fixed 0–100% scale, with Moiren, DSP, and RT Master traces on
+/// an auto-scaled foreground ceiling (`0..fg_max`).
+fn perf_chart(
+    moiren: Vec<f32>,
+    dsp: Vec<f32>,
+    rt: Vec<f32>,
+    system: Vec<f32>,
+    fg_max: f32,
+) -> AnyElement {
+    let paint_series = |window: &mut Window,
+                        bounds: Bounds<Pixels>,
+                        history: &[f32],
+                        max_val: f32,
+                        stroke: Hsla,
+                        stroke_w: f32,
+                        fill_alpha: Option<f32>| {
+        if history.len() < 2 || max_val <= 0. {
+            return;
+        }
+        let width = f32::from(bounds.size.width);
+        let height = f32::from(bounds.size.height);
+        let step = width / (HISTORY_LEN - 1) as f32;
+        let x_of = |i: usize| bounds.right() - px((history.len() - 1 - i) as f32 * step);
+        let y_of = |v: f32| bounds.top() + px(height - (v / max_val).clamp(0., 1.) * height);
+        if let Some(alpha) = fill_alpha {
+            let mut area = PathBuilder::fill();
+            area.move_to(point(x_of(0), bounds.bottom()));
+            for (i, v) in history.iter().enumerate() {
+                area.line_to(point(x_of(i), y_of(*v)));
+            }
+            area.line_to(point(bounds.right(), bounds.bottom()));
+            area.close();
+            if let Ok(path) = area.build() {
+                window.paint_path(path, stroke.alpha(alpha));
+            }
+        }
+        let mut line = PathBuilder::stroke(px(stroke_w));
+        for (i, v) in history.iter().enumerate() {
+            let p = point(x_of(i), y_of(*v));
+            if i == 0 {
+                line.move_to(p);
+            } else {
+                line.line_to(p);
+            }
+        }
+        if let Ok(path) = line.build() {
+            window.paint_path(path, stroke);
+        }
+    };
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let height = f32::from(bounds.size.height);
+            for mark in [0.25_f32, 0.5, 0.75] {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.left(), bounds.top() + px(height * (1. - mark))),
+                        size(bounds.size.width, px(theme::HAIRLINE_W)),
+                    ),
+                    theme::border::HAIRLINE,
+                ));
+            }
+            paint_series(
+                window,
+                bounds,
+                &system,
+                100.,
+                theme::fg::MUTED.opacity(0.45),
+                1.0,
+                Some(0.10),
+            );
+            paint_series(
+                window,
+                bounds,
+                &moiren,
+                fg_max,
+                theme::signal::INPUT,
+                1.5,
+                Some(0.14),
+            );
+            paint_series(
+                window,
+                bounds,
+                &dsp,
+                fg_max,
+                theme::border::FOCUS,
+                1.5,
+                None,
+            );
+            paint_series(window, bounds, &rt, fg_max, theme::node::SOURCE, 1.25, None);
+        },
+    )
+    .w_full()
+    .h(px(PERF_CHART_HEIGHT))
+    .into_any_element()
 }
 
 /// A group's quiet caption row.
@@ -622,147 +1094,6 @@ fn group_caption(caption: impl Into<SharedString>) -> AnyElement {
         .text_color(theme::fg::MUTED)
         .child(caption.into())
         .into_any_element()
-}
-
-/// The sparkline height for both kept charts (the RT master row and the
-/// bottom system total): a quarter of the old chart, enough to read a shape.
-fn mini_chart(history: Vec<f32>) -> AnyElement {
-    cpu_chart(history, MINI_CHART_HEIGHT)
-}
-
-/// One per-thread row: color dot, name, class badge, then the rate, CPU and
-/// over-budget columns.
-fn thread_row(row: &ThreadRow) -> AnyElement {
-    let (dot, badge_text) = match row.class {
-        ThreadClass::Rt => (theme::status::SUCCESS, "RT"),
-        ThreadClass::Control => (theme::fg::MUTED, "CTL"),
-        ThreadClass::Ui => (theme::fg::MUTED, "UI"),
-        ThreadClass::Plugin => (theme::fg::MUTED, "VST"),
-    };
-    let rate = row
-        .rate
-        .map(|rate| format!("{rate:.0}/s"))
-        .unwrap_or_else(|| "—".into());
-    let cpu = row
-        .cpu_percent
-        .map(|percent| format!("{percent:.1}%"))
-        .unwrap_or_else(|| "—".into());
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(theme::SPACE_0_5))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(theme::SPACE_2))
-                .child(div().flex_none().size(px(DOT_SIZE)).rounded_full().bg(dot))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme::fg::PRIMARY)
-                        .child(row.name.clone()),
-                )
-                .child(badge(badge_text, dot))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(RATE_COLUMN))
-                        .flex()
-                        .justify_end()
-                        .font_family(theme::FONT_MONO)
-                        .text_color(theme::fg::SECONDARY)
-                        .child(rate),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(CPU_COLUMN))
-                        .flex()
-                        .justify_end()
-                        .font_family(theme::FONT_MONO)
-                        .text_color(theme::fg::SECONDARY)
-                        .child(cpu),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(WARN_COLUMN))
-                        .flex()
-                        .justify_end()
-                        .font_family(theme::FONT_MONO)
-                        .when(row.over_budget > 0, |cell| {
-                            cell.text_color(theme::status::WARNING)
-                                .child(format!("!{}", row.over_budget))
-                        }),
-                ),
-        )
-        .when_some(row.detail.clone(), |row_el, detail| {
-            row_el.child(
-                div()
-                    .text_size(px(theme::TEXT_CAPTION))
-                    .text_color(theme::fg::MUTED)
-                    .child(detail),
-            )
-        })
-        .into_any_element()
-}
-
-/// Total CPU over the last minute at the given height: grid at the quarter
-/// marks, the halo fill under the curve, and the curve itself in signal
-/// cyan. The line hugs the right edge until a minute of history accumulates.
-fn cpu_chart(history: Vec<f32>, height: f32) -> AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            let y_of =
-                |percent: f32| bounds.top() + px(height - percent.clamp(0., 100.) / 100. * height);
-            for mark in [25., 50., 75.] {
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(bounds.left(), y_of(mark)),
-                        size(bounds.size.width, px(theme::HAIRLINE_W)),
-                    ),
-                    theme::border::HAIRLINE,
-                ));
-            }
-            if history.len() < 2 {
-                return;
-            }
-            let step = width / (HISTORY_LEN - 1) as f32;
-            let x_of =
-                |index: usize| bounds.right() - px((history.len() - 1 - index) as f32 * step);
-            let mut area = PathBuilder::fill();
-            area.move_to(point(x_of(0), bounds.bottom()));
-            for (index, percent) in history.iter().enumerate() {
-                area.line_to(point(x_of(index), y_of(*percent)));
-            }
-            area.line_to(point(bounds.right(), bounds.bottom()));
-            area.close();
-            if let Ok(path) = area.build() {
-                window.paint_path(path, theme::signal::INPUT.alpha(theme::ALPHA_SELECTION));
-            }
-            let mut line = PathBuilder::stroke(px(1.5));
-            for (index, percent) in history.iter().enumerate() {
-                let p = point(x_of(index), y_of(*percent));
-                if index == 0 {
-                    line.move_to(p);
-                } else {
-                    line.line_to(p);
-                }
-            }
-            if let Ok(path) = line.build() {
-                window.paint_path(path, theme::signal::INPUT);
-            }
-        },
-    )
-    .w_full()
-    .h(px(height))
-    .into_any_element()
 }
 
 // --- Engine information -----------------------------------------------------

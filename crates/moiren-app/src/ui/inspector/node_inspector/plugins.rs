@@ -10,6 +10,7 @@ use crate::ui::presentation::plugins::{
     sandbox_error, scan_error, scan_phase_text, unsupported_reason,
 };
 use crate::ui::widgets::actions::ControlSize;
+use crate::ui::widgets::layout::NoticeBlock;
 use crate::ui::{presentation::failure_text, state::UiFailure};
 use moiren_core::graph::NodeId;
 use moiren_plugins::spec::PluginFormat;
@@ -157,7 +158,7 @@ pub(super) fn plugin_section(
             section.child(picker_message("plugin-picker-scanning", message))
         })
         .when_some(plugin_settings.dispatch_error.as_ref(), |section, error| {
-            section.child(picker_message(
+            section.child(picker_error(
                 "plugin-picker-dispatch-error",
                 t!(
                     "Could not submit the plugin request: %{error}",
@@ -166,7 +167,7 @@ pub(super) fn plugin_section(
             ))
         })
         .when_some(plugin_settings.dialog_error.as_deref(), |section, error| {
-            section.child(picker_message(
+            section.child(picker_error(
                 "plugin-picker-dialog-error",
                 t!("Could not open the plugin picker: %{error}", error = error),
             ))
@@ -180,7 +181,7 @@ pub(super) fn plugin_section(
                     )),
                     _ => None,
                 },
-                |section, error| section.child(picker_message("plugin-picker-scan-error", error)),
+                |section, error| section.child(picker_error("plugin-picker-scan-error", error)),
             )
         })
 }
@@ -334,6 +335,15 @@ fn picker_message(id: &'static str, text: impl Into<SharedString>) -> impl IntoE
         .gpui_test_observe()
 }
 
+fn picker_error(id: &'static str, text: impl Into<SharedString>) -> impl IntoElement {
+    let text = text.into();
+    div()
+        .id(id)
+        .aria_label(text.clone())
+        .child(NoticeBlock::danger().body(text))
+        .gpui_test_observe()
+}
+
 fn recovery_actions(shell: &StudioShell, scanning: bool, cx: &Context<StudioShell>) -> Div {
     let this = cx.entity();
     let importing = scanning || shell.plugin_import_pending(cx);
@@ -422,18 +432,22 @@ fn preset_picker(
         )
         .when(!presets.is_empty(), |view| {
             view.child(
-                button("preset-default", t!("Factory default"))
-                    .variant(ButtonVariant::Ghost)
-                    .choice(is_factory_default)
-                    .on_click(rebind(None, is_factory_default)),
+                ActionButton::menu_item(
+                    "preset-default",
+                    t!("Factory default"),
+                    Some(is_factory_default),
+                )
+                .on_click(rebind(None, is_factory_default)),
             )
             .children(presets.iter().enumerate().map(|(index, name)| {
                 let program = Some(index as u32);
                 let active = assignment.preset.is_none() && assignment.preset_program == program;
-                button(SharedString::from(format!("preset-{index}")), name.clone())
-                    .variant(ButtonVariant::Ghost)
-                    .choice(assignment.preset_program == program)
-                    .on_click(rebind(program, active))
+                ActionButton::menu_item(
+                    SharedString::from(format!("preset-{index}")),
+                    name.clone(),
+                    Some(active),
+                )
+                .on_click(rebind(program, active))
             }))
         })
         .when(assignment.preset.is_some(), |view| {

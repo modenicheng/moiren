@@ -262,11 +262,11 @@ pub mod meter {
     pub const REDUCTION: Hsla = HIGH;
     /// Sidechain detection-level bars.
     pub const SIDECHAIN: Hsla = hsla(0.229755, 0.779736, 0.554902, 1.0); // #a3e635
-    /// The palette's unlit track color. The Mixer, tray and card tracks
-    /// still paint their surrounding container's own track color
-    /// (`border::DEFAULT` / `surface::CANVAS`); moving them onto the
-    /// palette is the meter pass's call, not the palette's.
-    pub const TRACK: Hsla = hsla(0.602564, 0.19403, 0.131373, 1.0); // #1b2028
+    /// The palette's unlit track color: a deep recessed trough darker than
+    /// `PANEL`, `RAISED` and `INTERACTIVE` so empty tracks stay legible across
+    /// Graph cards, Mixer strips (resting, selected and dragged), Inspector
+    /// and Tray flyout. Defined directly to keep `meter` self-contained.
+    pub const TRACK: Hsla = hsla(0.611111, 0.25, 0.047059, 1.0); // #090b0f
 }
 
 // ─── Legacy flat names: aliases of the semantic tokens ─────────────────────
@@ -731,6 +731,60 @@ pub fn node_tint(index: u8) -> Option<Hsla> {
     })
 }
 
+fn channel_luminance(channel: f32) -> f32 {
+    if channel <= 0.04045 {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// WCAG 2.1 relative luminance for an sRGB color.
+pub fn relative_luminance(color: Hsla) -> f32 {
+    let rgba = color.to_rgb();
+    0.2126 * channel_luminance(rgba.r)
+        + 0.7152 * channel_luminance(rgba.g)
+        + 0.0722 * channel_luminance(rgba.b)
+}
+
+/// WCAG 2.1 contrast ratio between two opaque colors.
+pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+    let (a, b) = (relative_luminance(a), relative_luminance(b));
+    let (high, low) = if a >= b { (a, b) } else { (b, a) };
+    (high + 0.05) / (low + 0.05)
+}
+
+/// Alpha-composites `fg` over `bg` and returns an opaque (`a = 1.0`) color.
+pub fn blend_opaque(fg: Hsla, bg: Hsla, alpha: f32) -> Hsla {
+    let a = alpha.clamp(0., 1.);
+    let fg = fg.to_rgb();
+    let bg = bg.to_rgb();
+    gpui_kit::Rgba {
+        r: fg.r * a + bg.r * (1. - a),
+        g: fg.g * a + bg.g * (1. - a),
+        b: fg.b * a + bg.b * (1. - a),
+        a: 1.,
+    }
+    .into()
+}
+
+/// Chooses dark or light primary and secondary ink guaranteed to contrast
+/// cleanly (WCAG AA >= 4.5:1) against an arbitrary solid background fill.
+pub fn contrasting_inks(bg: Hsla) -> (Hsla, Hsla) {
+    let primary = if contrast_ratio(fg::ON_DANGER, bg) >= contrast_ratio(fg::ON_ACCENT, bg) {
+        fg::ON_DANGER
+    } else {
+        fg::ON_ACCENT
+    };
+    let candidate = blend_opaque(primary, bg, 0.78);
+    let secondary = if contrast_ratio(candidate, bg) >= 4.5 {
+        candidate
+    } else {
+        primary
+    };
+    (primary, secondary)
+}
+
 /// Read-only chip and tag tones. Each tone carries the pair its text sits on,
 /// so a fill and its ink cannot drift apart.
 pub mod chip {
@@ -835,25 +889,59 @@ mod tests {
         rgb8(a) == rgb8(b) && (a.a - b.a).abs() < 1e-6
     }
 
-    fn channel_luminance(channel: f32) -> f32 {
-        if channel <= 0.04045 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
     fn luminance(color: gpui_kit::Hsla) -> f32 {
-        let rgba = color.to_rgb();
-        0.2126 * channel_luminance(rgba.r)
-            + 0.7152 * channel_luminance(rgba.g)
-            + 0.0722 * channel_luminance(rgba.b)
+        relative_luminance(color)
     }
 
     fn contrast(a: gpui_kit::Hsla, b: gpui_kit::Hsla) -> f32 {
-        let (a, b) = (luminance(a), luminance(b));
-        let (high, low) = if a >= b { (a, b) } else { (b, a) };
-        (high + 0.05) / (low + 0.05)
+        contrast_ratio(a, b)
+    }
+
+    #[test]
+    fn contrasting_inks_meet_aa_for_node_tints_and_dark_surfaces() {
+        for color in [
+            node::SOURCE,
+            node::DSP,
+            node::SINK,
+            node::ANALYSIS,
+            node::UTILITY,
+        ]
+        .into_iter()
+        .chain((0..=7).filter_map(node_tint))
+        {
+            let bg = blend_opaque(color, surface::PANEL, 0.88);
+            let (primary, secondary) = contrasting_inks(bg);
+            assert!(
+                contrast_ratio(primary, bg) >= 4.5,
+                "primary ink on #{:06x} must clear WCAG AA",
+                rgb8(bg)
+            );
+            assert!(
+                contrast_ratio(secondary, bg) >= 4.5,
+                "secondary ink on #{:06x} must clear WCAG AA",
+                rgb8(bg)
+            );
+            assert_eq!(rgb8(primary), rgb8(fg::ON_DANGER));
+        }
+        for bg in [
+            accent::DEFAULT,
+            accent::MUTED,
+            surface::RAISED,
+            surface::PANEL,
+        ] {
+            let (primary, secondary) = contrasting_inks(bg);
+            assert!(
+                contrast_ratio(primary, bg) >= 4.5,
+                "primary ink on dark #{:06x} must clear WCAG AA",
+                rgb8(bg)
+            );
+            assert!(
+                contrast_ratio(secondary, bg) >= 4.5,
+                "secondary ink on dark #{:06x} must clear WCAG AA",
+                rgb8(bg)
+            );
+            assert_eq!(rgb8(primary), rgb8(fg::ON_ACCENT));
+        }
     }
 
     #[test]
@@ -980,7 +1068,7 @@ mod tests {
             (meter::CLIP, 0xef4444),
             (meter::CLIP_IDLE, 0x49525a),
             (meter::SIDECHAIN, 0xa3e635),
-            (meter::TRACK, 0x1b2028),
+            (meter::TRACK, 0x090b0f),
         ] {
             assert_eq!(rgb8(token), hex, "#{:06x} expected", hex);
         }
@@ -1109,6 +1197,25 @@ mod tests {
 
     /// Design decision 2026-12-27: the meter's clip red is its own value,
     /// never the UI danger red — the two must stay distinct.
+    #[test]
+    fn meter_track_contrasts_against_every_meter_container_surface() {
+        for (name, bg) in [
+            ("surface::PANEL", surface::PANEL),
+            ("surface::RAISED", surface::RAISED),
+            ("surface::INTERACTIVE", surface::INTERACTIVE),
+        ] {
+            assert_ne!(
+                rgb8(meter::TRACK),
+                rgb8(bg),
+                "meter::TRACK must differ from {name}"
+            );
+        }
+        assert!(
+            luminance(meter::TRACK) < luminance(surface::PANEL),
+            "meter::TRACK must read as a recessed trough darker than surface::PANEL"
+        );
+    }
+
     #[test]
     fn meter_clip_is_its_own_red_not_the_status_danger() {
         assert_eq!(rgb8(meter::CLIP), 0xef4444);

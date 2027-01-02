@@ -669,7 +669,7 @@ fn overview(prepared: PreparedFrame, overlays: &OverlayRects) -> impl IntoElemen
         .right(px(theme::HUD_INSET))
         .w(px(164.))
         .p(px(theme::SPACE_2))
-        .rounded(px(theme::RADIUS_SM))
+        .rounded(px(theme::RADIUS_MD))
         .bg(theme::surface::PANEL)
         .border_1()
         .border_color(theme::border::DEFAULT)
@@ -679,9 +679,11 @@ fn overview(prepared: PreparedFrame, overlays: &OverlayRects) -> impl IntoElemen
         .child(overlays.probe("overview"))
         .child(
             div()
-                .text_size(px(theme::TEXT_XS))
+                .child(t!("Overview"))
                 .text_color(theme::fg::SECONDARY)
-                .child(t!("Overview")),
+                .font_family(theme::FONT_UI)
+                .text_size(px(theme::TEXT_SM))
+                .line_height(px(theme::LINE_LABEL)),
         )
         .child(
             canvas(

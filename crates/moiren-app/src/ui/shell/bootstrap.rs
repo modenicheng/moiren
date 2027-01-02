@@ -282,6 +282,7 @@ impl StudioShell {
                 status_window_hovered: false,
                 frames: Default::default(),
                 perf: Default::default(),
+                perf_scroll: ScrollHandle::new(),
                 perf_task: None,
             },
             selection: graph::Selection::default(),
@@ -303,6 +304,7 @@ impl StudioShell {
             devices: devices::DevicesPageState {
                 device_tab: devices::DeviceTab::Outputs,
                 selected_device: None,
+                selected_export: None,
                 export_controls,
                 device_list_scroll: ScrollHandle::new(),
                 device_override_scroll: ScrollHandle::new(),
@@ -381,6 +383,7 @@ impl StudioShell {
                 show_unsupported: false,
                 replace_target: None,
                 plugin_scroll: UniformListScrollHandle::new(),
+                panel_bounds: Default::default(),
             },
             desktop,
             window_state: desktop::capture_window_state(window, Page::Graph),
@@ -462,6 +465,8 @@ impl StudioShell {
             }
         })
         .detach();
+        #[cfg(not(feature = "gpui-test"))]
+        shell.ensure_perf_sampling(cx);
         shell
     }
 

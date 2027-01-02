@@ -189,20 +189,34 @@ mod headless {
     }
 
     fn scroll_to_control(cx: &mut VisualTestContext, id: impl Into<SharedString>) {
+        scroll_in_container(cx, "virtual-export-list", id);
+    }
+
+    fn scroll_in_container(
+        cx: &mut VisualTestContext,
+        container_id: &'static str,
+        id: impl Into<SharedString>,
+    ) {
         let id = id.into();
         for _ in 0..80 {
             let ready = cx.update(|window, cx| {
                 window.render_frame(cx);
-                let page = window.find("devices-page").bounds();
-                let top = page.top() + px(64.);
-                let bottom = page.bottom() - px(16.);
+                let container = window.find(container_id).bounds();
+                let top = container.top() + px(8.);
+                let bottom = container.bottom() - px(8.);
                 let target = window.try_find(id.clone());
                 if let Some(target) = &target {
                     let bounds = target.bounds();
                     if target.visible() && bounds.top() >= top && bounds.bottom() <= bottom {
                         assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
-                        assert!(bounds.left() >= page.left() + px(16.), "{id}: {bounds:?}");
-                        assert!(bounds.right() <= page.right() - px(16.), "{id}: {bounds:?}");
+                        assert!(
+                            bounds.left() >= container.left(),
+                            "{id}: {bounds:?} outside {container:?}"
+                        );
+                        assert!(
+                            bounds.right() <= container.right(),
+                            "{id}: {bounds:?} outside {container:?}"
+                        );
                         return true;
                     }
                 }
@@ -211,9 +225,8 @@ mod headless {
                 } else {
                     -100.
                 };
-                // Target the scroll container that owns the list offset.
                 window.scroll(
-                    "virtual-export-list",
+                    container_id,
                     ScrollDelta::Pixels(point(px(0.), px(delta))),
                     cx,
                 );
@@ -223,7 +236,7 @@ mod headless {
                 return;
             }
         }
-        panic!("control {id} cannot be fully reached by scrolling at 1024x720");
+        panic!("control {id} cannot be fully reached by scrolling {container_id} at 1024x720");
     }
 
     #[gpui_kit::test]
@@ -261,10 +274,12 @@ mod headless {
         scroll_to_control(cx, "export-create");
         cx.update(|window, cx| window.click("export-create", cx));
         wait_for(&view, cx, |snapshot| snapshot.graph.exports.len() == 1);
+        settle_panels(cx);
         for count in 2..=3 {
             scroll_to_control(cx, "export-create");
             cx.update(|window, cx| window.click("export-create", cx));
             wait_for(&view, cx, |snapshot| snapshot.graph.exports.len() == count);
+            settle_panels(cx);
         }
         let exports = candidate(&view, cx).exports;
         // The service projects rows in endpoint-ID order, not creation order.
@@ -273,12 +288,16 @@ mod headless {
             .map(|intent| intent.endpoint_id)
             .max()
             .unwrap();
+        let row_id = SharedString::from(format!("export-row-{id}"));
+        scroll_to_control(cx, row_id.clone());
+        cx.update(|window, cx| window.click(row_id, cx));
+        settle_panels(cx);
         let key = |action| SharedString::from(format!("export-{action}-{id}"));
         for action in ["mono", "stereo", "name", "rename", "toggle", "remove"] {
-            scroll_to_control(cx, key(action));
+            scroll_in_container(cx, "export-inspector", key(action));
         }
         cx.update(|window, _| assert!(window.try_find(key("default")).is_none()));
-        scroll_to_control(cx, key("mono"));
+        scroll_in_container(cx, "export-inspector", key("mono"));
         cx.update(|window, cx| window.click(key("mono"), cx));
         wait_for(&view, cx, |snapshot| {
             snapshot
@@ -287,7 +306,7 @@ mod headless {
                 .iter()
                 .any(|intent| intent.endpoint_id == id && intent.channels == 1)
         });
-        scroll_to_control(cx, key("toggle"));
+        scroll_in_container(cx, "export-inspector", key("toggle"));
         cx.update(|window, cx| window.click(key("toggle"), cx));
         wait_for(&view, cx, |snapshot| {
             snapshot
@@ -363,12 +382,17 @@ mod headless {
             window.click("export-create", cx);
         });
         wait_for(&view, cx, |snapshot| snapshot.graph.exports.len() == 1);
+        settle_panels(cx);
         let first = candidate(&view, cx).exports[0].clone();
         assert_eq!(first.direction, ExportDirection::Playback);
         assert_eq!(first.channels, 2);
         assert!(first.enabled && first.binding.is_none());
         assert_eq!(candidate(&view, cx).active_revision, None);
         let id = first.endpoint_id;
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.devices.selected_export),
+            Some(id)
+        );
         let key = |action| SharedString::from(format!("export-{action}-{id}"));
         let graph = candidate(&view, cx);
         let source = graph
@@ -378,11 +402,12 @@ mod headless {
             .find(|node| node.kind() == moiren_core::graph::NodeKind::Source)
             .unwrap()
             .id();
-        // Unbound: the page points at the node instead of binding here. The
-        // card's users block sits below the first fold on short windows, so
-        // reach it the way a user does — by scrolling (a no-op when the
-        // control already fits).
-        scroll_to_control(cx, SharedString::from(format!("export-users-empty-{id}")));
+        // Unbound: the inspector points at the node instead of binding here.
+        scroll_in_container(
+            cx,
+            "export-inspector",
+            SharedString::from(format!("export-users-empty-{id}")),
+        );
         cx.update(|window, _| {
             assert!(window.try_find(key("bind")).is_none());
             assert!(window.try_find(key("unbind")).is_none());
@@ -414,8 +439,9 @@ mod headless {
             None,
             "binding edits do not activate audio"
         );
-        scroll_to_control(
+        scroll_in_container(
             cx,
+            "export-inspector",
             SharedString::from(format!("export-user-{id}-{source:?}")),
         );
         cx.update(|window, _| {
@@ -444,9 +470,11 @@ mod headless {
         view.update(cx, |shell, cx| {
             shell.set_page(Page::Devices, cx);
             shell.devices.device_tab = devices::DeviceTab::Exports;
+            shell.devices.selected_export = Some(id);
             cx.notify();
         });
         settle_panels(cx);
+        scroll_in_container(cx, "export-inspector", key("mono"));
         cx.update(|window, cx| {
             window.render_frame(cx);
             window.click(key("mono"), cx);
@@ -477,6 +505,7 @@ mod headless {
         wait_for(&view, cx, |snapshot| {
             snapshot.graph.exports[0].channels == 2
         });
+        scroll_in_container(cx, "export-inspector", key("rename"));
         cx.update(|window, cx| {
             view.update(cx, |shell, cx| {
                 shell.devices.export_controls.names[&id]
@@ -498,6 +527,12 @@ mod headless {
         cx.update(|window, _| assert!(window.try_find(key("default")).is_none()));
         cx.update(|window, cx| window.click(key("remove"), cx));
         wait_for(&view, cx, |snapshot| snapshot.graph.exports.is_empty());
+        cx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.devices.selected_export),
+            None,
+            "removing the selected virtual device must clear selection"
+        );
         cx.update(|window, cx| {
             window.click("export-create-microphone", cx);
             window.render_frame(cx);
@@ -593,7 +628,13 @@ mod headless {
             window.click("export-create", cx);
         });
         wait_for(&view, cx, |snapshot| snapshot.graph.exports.len() == 1);
+        settle_panels(cx);
         let id = candidate(&view, cx).exports[0].endpoint_id;
+        scroll_in_container(
+            cx,
+            "export-inspector",
+            SharedString::from(format!("export-rename-{id}")),
+        );
         cx.update(|window, cx| {
             view.update(cx, |shell, cx| {
                 shell.devices.export_controls.names[&id]

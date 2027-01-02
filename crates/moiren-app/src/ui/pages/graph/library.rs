@@ -12,10 +12,11 @@ use crate::ui::presentation::plugins::{
 };
 use crate::ui::shell::sidebar::{LibraryTab, PluginGroupMode};
 use crate::ui::state::UiFailure;
-use crate::ui::widgets::layout::{NoticeBlock, SectionTitle};
+use crate::ui::widgets::layout::{NoticeBlock, RoutingTag, SectionTitle};
 use crate::ui::widgets::overlay_scrollbar::notify_owner;
 use moiren_core::graph::{NodeId, NodeKind};
 use moiren_plugins::spec::{PluginBusLayout, PluginFormat};
+use moiren_ui_kit::widgets::segmented::{Segment, SegmentedControl};
 
 const PLUGIN_ROW_HEIGHT: f32 = 26.;
 
@@ -79,7 +80,6 @@ impl Render for PluginDragGhost {
 }
 
 pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
-    use controls::*;
     let tab = shell.library.tab;
     let state = shell.state.read(cx);
     let plugin_count = state.snapshot.plugins.entries().count();
@@ -90,19 +90,15 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
         .flex_none()
         .w_full()
         .px(px(theme::RAIL_PAD))
-        .pt(px(theme::SPACE_2))
-        .pb(px(theme::SPACE_1))
-        .border_b_1()
-        .border_color(theme::border::DEFAULT)
-        .flex()
-        .gap(px(theme::SPACE_1))
+        .pt(px(theme::SPACE_3))
+        .pb(px(theme::SPACE_2))
         .child(
-            div().flex_1().child(
-                button("library-tab-nodes", t!("Nodes"))
-                    .size(ControlSize::Xs)
-                    .full_width()
-                    .quiet_choice(tab == LibraryTab::Nodes)
-                    .on_click({
+            SegmentedControl::new("library-tabs-group")
+                .size(ControlSize::Xs)
+                .fill(true)
+                .quiet(true)
+                .item(
+                    Segment::new(t!("Nodes"), tab == LibraryTab::Nodes, {
                         let this = this.clone();
                         move |_, _, cx| {
                             this.update(cx, |shell, cx| {
@@ -111,29 +107,26 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
                                 cx.notify();
                             });
                         }
-                    }),
-            ),
-        )
-        .child(
-            div().flex_1().child(
-                button(
-                    "library-tab-plugins",
-                    if plugin_count > 0 {
-                        format!("{} ({plugin_count})", t!("Plugins")).into()
-                    } else {
-                        t!("Plugins")
-                    },
+                    })
+                    .id("library-tab-nodes"),
                 )
-                .size(ControlSize::Xs)
-                .full_width()
-                .quiet_choice(tab == LibraryTab::Plugins)
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |shell, cx| {
-                        shell.library.tab = LibraryTab::Plugins;
-                        cx.notify();
-                    });
-                }),
-            ),
+                .item(
+                    Segment::new(
+                        if plugin_count > 0 {
+                            format!("{} ({plugin_count})", t!("Plugins")).into()
+                        } else {
+                            t!("Plugins")
+                        },
+                        tab == LibraryTab::Plugins,
+                        move |_, _, cx| {
+                            this.update(cx, |shell, cx| {
+                                shell.library.tab = LibraryTab::Plugins;
+                                cx.notify();
+                            });
+                        },
+                    )
+                    .id("library-tab-plugins"),
+                ),
         )
         .gpui_test_observe();
 
@@ -159,13 +152,13 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
 
 fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
     use controls::*;
-    let state = shell.state.read(cx);
     let query = shell.graph_view.node_search.read(cx).value();
     let mut items = div()
         .id("node-library-items")
         .flex()
         .flex_col()
-        .gap(px(theme::SPACE_1));
+        .gap(px(theme::SPACE_1))
+        .pb(px(theme::SPACE_3));
     let mut group = "";
     let mut count = 0;
     for template in NodeTemplate::ALL
@@ -275,54 +268,6 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
     if count == 0 {
         items = items.child(label(t!("No matching nodes")));
     }
-    let mut session = div()
-        .id("session-node-list")
-        .flex()
-        .flex_col()
-        .gap(px(theme::SPACE_1))
-        .mt(px(theme::SPACE_4))
-        .pt(px(theme::SPACE_3))
-        .border_t_1()
-        .border_color(theme::border::DEFAULT)
-        .child(heading(t!(
-            "Session nodes · %{count}",
-            count = state.snapshot.graph.nodes.len()
-        )));
-    for entry in &state.snapshot.graph.nodes {
-        let id = entry.id;
-        let selected = shell.selection.node == Some(id);
-        let this = cx.entity();
-        // The row wrapper carries the selected fact (`aria_selected`) for
-        // tests and assistive tech; the button inside keeps the `locate-` id
-        // it is addressed by. The selected variant below is pure paint, which
-        // no element snapshot can see without this marker.
-        session = session.child(
-            div()
-                .id(SharedString::from(format!("locate-row-{id:?}")))
-                .w_full()
-                .aria_selected(selected)
-                .gpui_test_observe()
-                .child(
-                    button(
-                        SharedString::from(format!("locate-{id:?}")),
-                        crate::ui::presentation::display_label(entry),
-                    )
-                    .quiet_choice(selected)
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |shell, cx| {
-                            shell.selection.node = Some(id);
-                            shell.selection.route = None;
-                            // Locating selects; a double click also opens the
-                            // inspector, matching canvas node behavior.
-                            if shell.element_double_clicked(StudioShell::element_key("node", id)) {
-                                shell.open_inspector();
-                            }
-                            cx.notify();
-                        });
-                    }),
-                ),
-        );
-    }
     div()
         .flex_1()
         .min_h_0()
@@ -332,7 +277,8 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .child(
             div()
                 .px(px(theme::RAIL_PAD))
-                .py(px(theme::SPACE_2))
+                .pt(px(0.))
+                .pb(px(theme::SPACE_2))
                 .flex_none()
                 .flex()
                 .flex_col()
@@ -343,9 +289,12 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         )
         .child(
             // The container scrolls inside the cached panel, so its offset
-            // rides LibraryKey; the overlay scrollbar sits on `library_host`.
+            // rides LibraryKey; the overlay scrollbar sits on `library_host`
+            // sized to this viewport's measured bounds.
             div()
                 .id("node-library-scroll")
+                .flex()
+                .flex_col()
                 .w_full()
                 .flex_1()
                 .min_h_0()
@@ -355,23 +304,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 .overflow_y_scroll()
                 .on_scroll_wheel(notify_owner(cx.entity()))
                 .child(items)
-                .child(session)
                 .gpui_test_observe(),
-        )
-        .child(
-            div()
-                .px(px(theme::RAIL_PAD))
-                .py(px(theme::SPACE_3))
-                .flex_none()
-                .border_t_1()
-                .border_color(theme::border::DEFAULT)
-                .child(label(t!("Drag a node onto the graph")))
-                .child(
-                    div()
-                        .text_role(theme::TextRole::Label)
-                        .text_color(theme::fg::MUTED)
-                        .child(t!("Or click to add at the canvas center.")),
-                ),
         )
 }
 
@@ -563,13 +496,14 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
 
     let mut header = div()
         .px(px(theme::RAIL_PAD))
-        .py(px(theme::SPACE_2))
+        .pt(px(0.))
+        .pb(px(theme::SPACE_2))
         .flex_none()
         .flex()
         .flex_col()
         .gap(px(6.))
         .border_b_1()
-        .border_color(theme::border::DEFAULT);
+        .border_color(theme::border::HAIRLINE);
 
     if let Some((_, target_label)) = active_replace {
         let cancel_this = this.clone();
@@ -809,17 +743,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                     .text_color(theme::fg::PRIMARY)
                                     .child(name),
                             )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .px(px(4.))
-                                    .py(px(1.))
-                                    .rounded(px(3.))
-                                    .bg(theme::surface::INTERACTIVE)
-                                    .text_role(theme::TextRole::MetricXs)
-                                    .text_color(theme::fg::MUTED)
-                                    .child(format_badge),
-                            )
+                            .child(RoutingTag::new(format_badge))
                             .gpui_test_observe()
                             .into_any_element()
                     }
@@ -999,82 +923,78 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
 }
 
 fn plugin_browser_format_filters(filter: Option<PluginFormat>, cx: &Context<StudioShell>) -> Div {
-    use controls::*;
     let this = cx.entity();
-    div().flex().gap(px(4.)).children(
-        [
-            ("plugin-format-all", None),
-            ("plugin-format-vst3", Some(PluginFormat::Vst3)),
-            ("plugin-format-clap", Some(PluginFormat::Clap)),
-            ("plugin-format-vst2", Some(PluginFormat::Vst2)),
-        ]
-        .map(|(id, format)| {
-            let this = this.clone();
-            let text: SharedString =
-                format.map_or_else(|| t!("All").into(), |format| format_name(format).into());
-            div().flex_1().child(
-                button(id, text)
-                    .size(ControlSize::Xs)
-                    .full_width()
-                    .quiet_choice(filter == format)
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |shell, cx| {
-                            if shell.library.plugin_format != format {
-                                shell.library.plugin_format = format;
-                                shell
-                                    .library
-                                    .plugin_scroll
-                                    .0
-                                    .borrow()
-                                    .base_handle
-                                    .set_offset(point(px(0.), px(0.)));
-                                cx.notify();
-                            }
-                        });
-                    }),
-            )
-        }),
-    )
+    let mut group = SegmentedControl::new("plugin-format-filters")
+        .size(ControlSize::Xs)
+        .fill(true)
+        .quiet(true);
+    for (id, format) in [
+        ("plugin-format-all", None),
+        ("plugin-format-vst3", Some(PluginFormat::Vst3)),
+        ("plugin-format-clap", Some(PluginFormat::Clap)),
+        ("plugin-format-vst2", Some(PluginFormat::Vst2)),
+    ] {
+        let this = this.clone();
+        let text: SharedString =
+            format.map_or_else(|| t!("All").into(), |format| format_name(format).into());
+        group = group.item(
+            Segment::new(text, filter == format, move |_, _, cx| {
+                this.update(cx, |shell, cx| {
+                    if shell.library.plugin_format != format {
+                        shell.library.plugin_format = format;
+                        shell
+                            .library
+                            .plugin_scroll
+                            .0
+                            .borrow()
+                            .base_handle
+                            .set_offset(point(px(0.), px(0.)));
+                        cx.notify();
+                    }
+                });
+            })
+            .id(id),
+        );
+    }
+    div().w_full().min_w_0().child(group)
 }
 
 fn plugin_browser_group_filters(mode: PluginGroupMode, cx: &Context<StudioShell>) -> Div {
-    use controls::*;
     let this = cx.entity();
-    div().flex().gap(px(4.)).children(
-        [
-            (
-                "plugin-group-category",
-                PluginGroupMode::Category,
-                t!("Category"),
-            ),
-            ("plugin-group-vendor", PluginGroupMode::Vendor, t!("Vendor")),
-            ("plugin-group-flat", PluginGroupMode::Flat, t!("Flat")),
-        ]
-        .map(|(id, target, text)| {
-            let this = this.clone();
-            div().flex_1().child(
-                button(id, text)
-                    .size(ControlSize::Xs)
-                    .full_width()
-                    .quiet_choice(mode == target)
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |shell, cx| {
-                            if shell.library.plugin_group != target {
-                                shell.library.plugin_group = target;
-                                shell
-                                    .library
-                                    .plugin_scroll
-                                    .0
-                                    .borrow()
-                                    .base_handle
-                                    .set_offset(point(px(0.), px(0.)));
-                                cx.notify();
-                            }
-                        });
-                    }),
-            )
-        }),
-    )
+    let mut group = SegmentedControl::new("plugin-group-filters")
+        .size(ControlSize::Xs)
+        .fill(true)
+        .quiet(true);
+    for (id, target, text) in [
+        (
+            "plugin-group-category",
+            PluginGroupMode::Category,
+            t!("Category"),
+        ),
+        ("plugin-group-vendor", PluginGroupMode::Vendor, t!("Vendor")),
+        ("plugin-group-flat", PluginGroupMode::Flat, t!("Flat")),
+    ] {
+        let this = this.clone();
+        group = group.item(
+            Segment::new(text, mode == target, move |_, _, cx| {
+                this.update(cx, |shell, cx| {
+                    if shell.library.plugin_group != target {
+                        shell.library.plugin_group = target;
+                        shell
+                            .library
+                            .plugin_scroll
+                            .0
+                            .borrow()
+                            .base_handle
+                            .set_offset(point(px(0.), px(0.)));
+                        cx.notify();
+                    }
+                });
+            })
+            .id(id),
+        );
+    }
+    div().w_full().min_w_0().child(group)
 }
 
 fn browser_message(id: &'static str, text: impl Into<SharedString>) -> impl IntoElement {

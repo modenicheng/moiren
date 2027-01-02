@@ -32,6 +32,7 @@ use crate::ui::monitoring::DisplayLevel;
 use crate::ui::presentation::{db_text, display_label, io_binding_name};
 use crate::ui::shared_frame::SharedFrame;
 use crate::ui::widgets::fader::{FaderScale, fader};
+use crate::ui::widgets::layout::ButtonGroupFrame;
 use crate::ui::widgets::meters::{VERTICAL_CLIP_REACH, paint_clip_lamp, paint_meter_fill};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, overlay_scrollbar};
 use gpui_kit::base::ScrollbarAxis;
@@ -458,40 +459,60 @@ fn strip(
         .child(
             div()
                 .id(SharedString::from(format!("tray-strip-controls-{id:?}")))
-                .flex()
                 .flex_none()
-                .items_center()
-                .justify_center()
-                .gap(px(theme::SPACE_1))
+                .w_full()
                 .px(px(theme::SPACE_2))
                 .pb(px(theme::SPACE_1_5))
                 .child(
-                    button(
-                        SharedString::from(format!("tray-strip-mute-{id:?}")),
-                        t!("M"),
-                    )
-                    .tooltip(t!("Mute this channel"))
-                    .choice(entry.mixer.muted)
-                    .on_click(mixer_edit(
-                        flyout.state.clone(),
-                        cx.entity(),
-                        id,
-                        |state| state.muted = !state.muted,
-                    )),
-                )
-                .child(
-                    button(
-                        SharedString::from(format!("tray-strip-solo-{id:?}")),
-                        t!("S"),
-                    )
-                    .tooltip(t!("Solo this channel and its connected signal path"))
-                    .choice(entry.mixer.solo)
-                    .on_click(mixer_edit(
-                        flyout.state.clone(),
-                        cx.entity(),
-                        id,
-                        |state| state.solo = !state.solo,
-                    )),
+                    ButtonGroupFrame::new().child(
+                        div()
+                            .flex()
+                            .w_full()
+                            .h(px(ControlSize::Small.metrics().height))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    button(
+                                        SharedString::from(format!("tray-strip-mute-{id:?}")),
+                                        t!("M"),
+                                    )
+                                    .group_cell()
+                                    .tooltip(t!("Mute this channel"))
+                                    .choice(entry.mixer.muted)
+                                    .on_click(mixer_edit(
+                                        flyout.state.clone(),
+                                        cx.entity(),
+                                        id,
+                                        |state| state.muted = !state.muted,
+                                    )),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .border_l_1()
+                                    .border_color(theme::border::DEFAULT)
+                                    .child(
+                                        button(
+                                            SharedString::from(format!("tray-strip-solo-{id:?}")),
+                                            t!("S"),
+                                        )
+                                        .group_cell()
+                                        .tooltip(t!(
+                                            "Solo this channel and its connected signal path"
+                                        ))
+                                        .choice(entry.mixer.solo)
+                                        .on_click(
+                                            mixer_edit(
+                                                flyout.state.clone(),
+                                                cx.entity(),
+                                                id,
+                                                |state| state.solo = !state.solo,
+                                            ),
+                                        ),
+                                    ),
+                            ),
+                    ),
                 )
                 .gpui_test_observe(),
         )

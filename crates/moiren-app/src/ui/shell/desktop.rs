@@ -49,6 +49,7 @@ struct PresentationSnapshot {
     compact: bool,
     device_tab: devices::DeviceTab,
     selected_device: Option<String>,
+    selected_export: Option<moiren_engine::node::VirtualEndpointId>,
     project_path: Option<std::path::PathBuf>,
     project_name: String,
     project_message: Option<project::ProjectMessage>,
@@ -78,6 +79,7 @@ impl PresentationSnapshot {
             compact: shell.chrome.compact,
             device_tab: shell.devices.device_tab,
             selected_device: shell.devices.selected_device.take(),
+            selected_export: shell.devices.selected_export.take(),
             project_path: shell.project_io.path.take(),
             project_name: std::mem::take(&mut shell.project_io.name),
             project_message: shell.project_io.message.take(),
@@ -107,6 +109,7 @@ impl PresentationSnapshot {
         shell.chrome.compact = self.compact;
         shell.devices.device_tab = self.device_tab;
         shell.devices.selected_device = self.selected_device;
+        shell.devices.selected_export = self.selected_export;
         shell.project_io.path = self.project_path;
         shell.project_io.name = self.project_name;
         shell.project_io.message = self.project_message;

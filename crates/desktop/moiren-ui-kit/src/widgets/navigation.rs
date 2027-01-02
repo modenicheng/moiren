@@ -7,6 +7,7 @@ use super::ActionIcon;
 use super::action_style::{Paint, SampleState, Skin, styled_control};
 use crate::theme;
 use crate::theme::controls as t;
+use crate::theme::text::RoleText;
 use moiren_i18n::t;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -311,5 +312,290 @@ impl RenderOnce for WorkspaceTab {
                 .min_w(px(t::TAB_MIN_WIDTH))
                 .h(px(t::TOOLBAR))
         })
+    }
+}
+
+/// Standard left navigation rail width for Settings and Devices pages.
+pub const SIDE_RAIL_WIDTH: f32 = 228.;
+/// Compact left navigation rail width when narrow window chrome is active.
+pub const SIDE_RAIL_COMPACT_WIDTH: f32 = 188.;
+
+/// Shared left navigation rail container matching Panel/Library/Inspector surfaces.
+#[derive(IntoElement)]
+pub struct SideRail {
+    id: ElementId,
+    title: SharedString,
+    width: f32,
+    header_action: Option<AnyElement>,
+    nav: Option<AnyElement>,
+}
+
+impl SideRail {
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            width: SIDE_RAIL_WIDTH,
+            header_action: None,
+            nav: None,
+        }
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    pub fn header_action(mut self, action: impl IntoElement) -> Self {
+        self.header_action = Some(action.into_any_element());
+        self
+    }
+
+    pub fn nav(mut self, nav: impl IntoElement) -> Self {
+        self.nav = Some(nav.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for SideRail {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        use crate::observe::TestObserve;
+
+        div()
+            .id(self.id)
+            .flex_none()
+            .w(px(self.width))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(theme::surface::PANEL)
+            .border_r_1()
+            .border_color(theme::border::DEFAULT)
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(48.))
+                    .px(px(theme::SPACE_4))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(theme::SPACE_2))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_role(theme::TextRole::Heading)
+                            .text_color(theme::fg::PRIMARY)
+                            .child(self.title),
+                    )
+                    .when_some(self.header_action, |row, action| row.child(action)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(theme::HAIRLINE_W))
+                    .w_full()
+                    .bg(theme::border::HAIRLINE),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(10.))
+                    .py(px(theme::SPACE_3))
+                    .when_some(self.nav, |body, nav| body.child(nav)),
+            )
+            .gpui_test_observe()
+    }
+}
+
+/// Interactive row inside a [`SideRail`]: crisp active surface with accent
+/// bar, leading 16px icon, standard 12px Inter label, and optional trailing
+/// flex count pill (never an overlapping absolute overlay).
+#[derive(IntoElement)]
+pub struct RailNavItem {
+    id: ElementId,
+    label: SharedString,
+    icon: Option<ActionIcon>,
+    active: bool,
+    is_tab: bool,
+    count: Option<(usize, bool)>,
+    on_click: Option<ClickHandler>,
+    sample: Option<SampleState>,
+}
+
+impl RailNavItem {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            active: false,
+            is_tab: false,
+            count: None,
+            on_click: None,
+            sample: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: ActionIcon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn selected(self, selected: bool) -> Self {
+        self.active(selected)
+    }
+
+    /// Marks the item with `Role::Tab` and `aria_selected`.
+    pub fn tab(mut self) -> Self {
+        self.is_tab = true;
+        self
+    }
+
+    /// Renders a trailing count pill; `live` highlights the count in success cyan.
+    pub fn count(mut self, count: usize, live: bool) -> Self {
+        self.count = Some((count, live));
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    #[cfg(feature = "component-gallery")]
+    pub fn sample(mut self, state: SampleState) -> Self {
+        self.sample = Some(state);
+        self
+    }
+}
+
+impl RenderOnce for RailNavItem {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let active = self.active;
+        let skin = if active {
+            let normal = Paint::new(
+                theme::surface::RAISED,
+                theme::fg::PRIMARY,
+                theme::border::DEFAULT,
+            );
+            Skin {
+                normal,
+                hover: normal,
+                pressed: Paint::new(
+                    theme::surface::PRESSED,
+                    theme::fg::PRIMARY,
+                    theme::border::DEFAULT,
+                ),
+                disabled: normal,
+                focus: normal,
+            }
+        } else {
+            let normal = Paint::new(
+                theme::surface::TRANSPARENT,
+                theme::fg::SECONDARY,
+                theme::surface::TRANSPARENT,
+            );
+            Skin {
+                normal,
+                hover: Paint::new(
+                    theme::surface::RAISED,
+                    theme::fg::PRIMARY,
+                    theme::surface::TRANSPARENT,
+                ),
+                pressed: Paint::new(
+                    theme::surface::PRESSED,
+                    theme::fg::PRIMARY,
+                    theme::surface::TRANSPARENT,
+                ),
+                disabled: normal,
+                focus: normal,
+            }
+        };
+        let button = base::Button::new(self.id)
+            .selected(active)
+            .accessibility_label(self.label.clone());
+        styled_control(button, skin, false, self.sample)
+            .when(self.is_tab, |s| s.role(Role::Tab).aria_selected(active))
+            .relative()
+            .w_full()
+            .h(px(36.))
+            .px(px(theme::SPACE_3))
+            .gap(px(10.))
+            .justify_start()
+            .rounded(px(theme::RADIUS_MD))
+            .font_family(t::FONT)
+            .text_size(px(theme::TEXT_SM))
+            .line_height(px(theme::LINE_LABEL))
+            .font_weight(if active {
+                FontWeight::BOLD
+            } else {
+                FontWeight::NORMAL
+            })
+            .when(active, |s| {
+                s.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(8.))
+                        .bottom(px(8.))
+                        .w(px(theme::ACCENT_BAR_W))
+                        .rounded(px(1.))
+                        .bg(theme::border::FOCUS),
+                )
+            })
+            .when_some(self.icon, |s, icon| {
+                s.child(
+                    component::Icon::default()
+                        .path(icon.path())
+                        .size(px(theme::ICON_MD))
+                        .text_color(if active {
+                            theme::border::FOCUS
+                        } else {
+                            theme::fg::MUTED
+                        })
+                        .flex_none(),
+                )
+            })
+            .child(div().flex_1().min_w_0().truncate().child(self.label))
+            .when_some(self.count, |s, (n, live)| {
+                s.child(
+                    div()
+                        .flex_none()
+                        .min_w(px(20.))
+                        .h(px(18.))
+                        .px(px(6.))
+                        .rounded(px(theme::RADIUS_SM))
+                        .bg(if active {
+                            theme::surface::PANEL
+                        } else {
+                            theme::surface::CANVAS
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_role(theme::TextRole::MetricXs)
+                        .text_color(if live {
+                            theme::status::SUCCESS
+                        } else if active {
+                            theme::fg::SECONDARY
+                        } else {
+                            theme::fg::MUTED
+                        })
+                        .child(n.to_string()),
+                )
+            })
+            .when_some(self.on_click, |s, handler| {
+                s.on_click(move |e, w, cx| handler(e, w, cx))
+            })
     }
 }

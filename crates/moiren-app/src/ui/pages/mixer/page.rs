@@ -18,6 +18,10 @@ use std::collections::{BTreeMap, HashMap};
 struct Placement {
     bounds: Bounds<Pixels>,
     mask: ContentMask<Pixels>,
+    /// The owning strip's window origin when this placement was registered by
+    /// the cached body. Lets the hot layer translate cached meter geometry by
+    /// the live strip delta during spring/drag motion.
+    strip_origin: Option<Point<Pixels>>,
 }
 
 impl Placement {
@@ -33,6 +37,113 @@ impl Placement {
     }
 }
 
+/// One strip's live bounds and scroll mask in exact paint order (resting
+/// strips first, dragged strip last). Refreshed every prepaint before the
+/// strips paint so the hot meter layer matches the strip stacking order.
+#[derive(Clone, Copy)]
+pub(super) struct StripLayer {
+    pub(super) id: NodeId,
+    pub(super) bounds: Bounds<Pixels>,
+    pub(super) mask: ContentMask<Pixels>,
+}
+
+const MAX_VISIBLE_CLIPS: usize = 8;
+
+/// Stack-allocated disjoint clip rectangles for a strip's meter paint region
+/// after subtracting any strips painted above it (such as a dragged strip).
+#[derive(Clone, Copy)]
+pub(super) struct VisibleClips {
+    rects: [Bounds<Pixels>; MAX_VISIBLE_CLIPS],
+    len: usize,
+}
+
+impl VisibleClips {
+    fn empty() -> Self {
+        Self {
+            rects: [Bounds::default(); MAX_VISIBLE_CLIPS],
+            len: 0,
+        }
+    }
+
+    fn single(rect: Bounds<Pixels>) -> Self {
+        let mut out = Self::empty();
+        if is_non_empty_bounds(rect) {
+            out.rects[0] = rect;
+            out.len = 1;
+        }
+        out
+    }
+
+    fn push(&mut self, rect: Bounds<Pixels>) {
+        if is_non_empty_bounds(rect) && self.len < MAX_VISIBLE_CLIPS {
+            self.rects[self.len] = rect;
+            self.len += 1;
+        }
+    }
+
+    pub(super) fn as_slice(&self) -> &[Bounds<Pixels>] {
+        &self.rects[..self.len]
+    }
+
+    fn subtract(&mut self, occluder: Bounds<Pixels>) {
+        if !is_non_empty_bounds(occluder) || self.len == 0 {
+            return;
+        }
+        let mut next = Self::empty();
+        for &rect in self.as_slice() {
+            let hit = rect.intersect(&occluder);
+            if !is_non_empty_bounds(hit) {
+                next.push(rect);
+                continue;
+            }
+            // Top strip.
+            next.push(Bounds::new(
+                rect.origin,
+                size(rect.size.width, hit.top() - rect.top()),
+            ));
+            // Bottom strip.
+            next.push(Bounds::new(
+                point(rect.left(), hit.bottom()),
+                size(rect.size.width, rect.bottom() - hit.bottom()),
+            ));
+            // Left middle strip.
+            next.push(Bounds::new(
+                point(rect.left(), hit.top()),
+                size(hit.left() - rect.left(), hit.size.height),
+            ));
+            // Right middle strip.
+            next.push(Bounds::new(
+                point(hit.right(), hit.top()),
+                size(rect.right() - hit.right(), hit.size.height),
+            ));
+        }
+        *self = next;
+    }
+}
+
+fn is_non_empty_bounds(rect: Bounds<Pixels>) -> bool {
+    rect.size.width > px(0.) && rect.size.height > px(0.)
+}
+
+/// Computes the visible clip rectangles for `layers[index]` after subtracting
+/// every strip painted above it (`layers[index + 1..]`). Starting from the
+/// strip's own viewport-clipped rect ensures non-overlapping siblings never
+/// fragment the result.
+pub(super) fn visible_clips_for_layer(layers: &[StripLayer], index: usize) -> VisibleClips {
+    let Some(&current) = layers.get(index) else {
+        return VisibleClips::empty();
+    };
+    let mut clips = VisibleClips::single(current.bounds.intersect(&current.mask.bounds));
+    for &above in &layers[index + 1..] {
+        let occluder = above.bounds.intersect(&above.mask.bounds);
+        clips.subtract(occluder);
+        if clips.as_slice().is_empty() {
+            break;
+        }
+    }
+    clips
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct MeterGeometry {
     tracks: BTreeMap<NodeId, (Placement, usize, Option<bool>)>,
@@ -41,6 +152,28 @@ pub(crate) struct MeterGeometry {
     /// along: the banner may reach below the scroll viewport's edge, so it
     /// clamps against the hot layer's own bounds instead.
     banners: BTreeMap<NodeId, Bounds<Pixels>>,
+    /// Live strip bounds and scroll masks in exact paint order.
+    strip_layers: Vec<StripLayer>,
+}
+
+impl MeterGeometry {
+    fn live_placement(&self, placement: Placement, live: Option<StripLayer>) -> Placement {
+        let Some(layer) = live else {
+            return placement;
+        };
+        let bounds = match placement.strip_origin {
+            Some(origin) => Bounds::new(
+                placement.bounds.origin + (layer.bounds.origin - origin),
+                placement.bounds.size,
+            ),
+            None => placement.bounds,
+        };
+        Placement {
+            bounds,
+            mask: layer.mask,
+            strip_origin: Some(layer.bounds.origin),
+        }
+    }
 }
 
 /// Where the strip's meter tracks and readouts sit, registered by the
@@ -51,9 +184,17 @@ pub(crate) type Geometry = SharedFrame<MeterGeometry>;
 #[cfg(all(test, feature = "gpui-test"))]
 impl MeterGeometry {
     pub(super) fn track_bounds(&self, id: NodeId) -> Option<Bounds<Pixels>> {
-        self.tracks
-            .get(&id)
-            .map(|(placement, _, _)| placement.bounds)
+        let &(placement, _, _) = self.tracks.get(&id)?;
+        let live = self
+            .strip_layers
+            .iter()
+            .copied()
+            .find(|layer| layer.id == id);
+        Some(self.live_placement(placement, live).bounds)
+    }
+
+    pub(super) fn strip_layers(&self) -> &[StripLayer] {
+        &self.strip_layers
     }
 }
 
@@ -472,13 +613,18 @@ fn strip_column(
             })
         })
         .child({
-            // The fault banner's anchor: the whole strip's window rect,
-            // registered for the meter frame the same way meter tracks are.
+            // The fault banner's anchor and live strip layer record: the
+            // whole strip's window rect and scroll mask, prepainted in exact
+            // paint order (resting strips first, dragged strip last) before
+            // `cached_body` so both cached track registration and the hot
+            // meter layer see the strip's current position and z-order.
             let geometry = shell.mixer.geometry.clone();
             canvas(
-                move |bounds, _window, _| {
+                move |bounds, window, _| {
+                    let mask = window.content_mask();
                     geometry.update(|geometry| {
                         geometry.banners.insert(id, bounds);
+                        geometry.strip_layers.push(StripLayer { id, bounds, mask });
                     });
                 },
                 |_, _, _, _| {},
@@ -521,7 +667,12 @@ fn strip_column(
                 .left_0()
                 .right_0()
                 .h(px(4.))
-                .bg(theme::dim(node_kind_color(kind)))
+                .bg(theme::dim(
+                    entry
+                        .tint
+                        .and_then(theme::node_tint)
+                        .unwrap_or_else(|| node_kind_color(kind)),
+                ))
                 .gpui_test_observe(),
         )
         .gpui_test_observe()
@@ -653,7 +804,7 @@ pub(crate) fn page(shell: &StudioShell, window: &Window, cx: &Context<StudioShel
     let dock_host = scroll_region(
         "scrollbar-mixer-dock",
         &shell.mixer.dock_scroll,
-        ScrollbarAxis::Horizontal,
+        ScrollbarAxis::Both,
         dock_container.child(dock).gpui_test_observe(),
     )
     .size_full();
@@ -711,6 +862,7 @@ pub(crate) fn page(shell: &StudioShell, window: &Window, cx: &Context<StudioShel
                 })
                 .gpui_test_observe(),
         );
+    let row_geometry = shell.mixer.geometry.clone();
     let this = cx.entity();
     div()
         .id("mixer-page")
@@ -799,11 +951,20 @@ pub(crate) fn page(shell: &StudioShell, window: &Window, cx: &Context<StudioShel
                 .min_h_0()
                 .min_w_0()
                 .child(
-                    canvas(move |bounds, _, _| measure_row.set(bounds), |_, _, _, _| {})
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
+                    canvas(
+                        move |bounds, _, _| {
+                            measure_row.set(bounds);
+                            if row_geometry.read().is_none() {
+                                row_geometry.reset();
+                            }
+                            row_geometry.update(|geometry| geometry.strip_layers.clear());
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
                 )
                 .child(channels)
                 .child(dock_pane),
@@ -834,13 +995,16 @@ pub(crate) fn track(
         .child(
             canvas(
                 move |bounds, window, _| {
+                    let mask = window.content_mask();
                     geometry.update(|geometry| {
+                        let strip_origin = geometry.banners.get(&id).map(|strip| strip.origin);
                         geometry.tracks.insert(
                             id,
                             (
                                 Placement {
                                     bounds,
-                                    mask: window.content_mask(),
+                                    mask,
+                                    strip_origin,
                                 },
                                 channels,
                                 legacy_input,
@@ -889,12 +1053,15 @@ pub(crate) fn readout(shell: &StudioShell, id: NodeId) -> impl IntoElement {
     let geometry = shell.mixer.geometry.clone();
     canvas(
         move |bounds, window, _| {
+            let mask = window.content_mask();
             geometry.update(|geometry| {
+                let strip_origin = geometry.banners.get(&id).map(|strip| strip.origin);
                 geometry.readouts.insert(
                     id,
                     Placement {
                         bounds,
-                        mask: window.content_mask(),
+                        mask,
+                        strip_origin,
                     },
                 );
             });
@@ -1101,10 +1268,16 @@ fn paint_mixer_meter_frame(
     // The channel labels' shaping cache, borrowed once for the whole frame:
     // every strip's labels paint through the same (text, size) entries.
     let mut labels = labels.borrow_mut();
-    for (&id, &(placement, channels, legacy_input)) in &frame.tracks {
-        if !placement.decorations_visible() {
+    for (index, &strip_layer) in frame.strip_layers.iter().enumerate() {
+        let clips = visible_clips_for_layer(&frame.strip_layers, index);
+        if clips.as_slice().is_empty() {
             continue;
         }
+        let id = strip_layer.id;
+        let legacy_input = frame
+            .tracks
+            .get(&id)
+            .and_then(|&(_, _, legacy_input)| legacy_input);
         let legacy = legacy_input.and_then(|input| {
             if input {
                 shell.metering.meters.display_input()
@@ -1123,58 +1296,68 @@ fn paint_mixer_meter_frame(
                 ^ (u64::from(level.rms.to_bits()) << 32)
                 ^ u64::from(level.marker.to_bits());
         }
-        let clips = shell.state.read(cx).node_meters.clips(id);
-        window.with_content_mask(Some(placement.mask), |window| {
-            crate::ui::widgets::meters::paint_channel_meter(
-                placement.bounds,
-                levels.as_ref().map(|levels| levels.as_slice()),
-                channels,
-                &clips,
-                &mut labels,
-                window,
-                cx,
-            );
-        });
-    }
-    for (&id, &placement) in &frame.readouts {
-        // The readout rides the same levels its bars paint — the managed
-        // node observation first, the legacy capture-tap fallback for probe
-        // strips without a node topic — so the number can never disagree
-        // with the marker drawn directly above it.
-        let legacy = frame.tracks.get(&id).and_then(|&(_, _, legacy_input)| {
-            legacy_input.and_then(|input| {
-                if input {
-                    shell.metering.meters.display_input()
-                } else {
-                    shell.metering.meters.display_output()
+        let clips_latch = shell.state.read(cx).node_meters.clips(id);
+        if let Some(&(placement, channels, _)) = frame.tracks.get(&id) {
+            let live = frame.live_placement(placement, Some(strip_layer));
+            for &clip_bounds in clips.as_slice() {
+                let clipped = Placement {
+                    bounds: live.bounds,
+                    mask: ContentMask {
+                        bounds: clip_bounds,
+                    },
+                    strip_origin: None,
+                };
+                if !clipped.decorations_visible() {
+                    continue;
                 }
-            })
-        });
-        let levels = {
-            let state = shell.state.read(cx);
-            state.node_meters.levels(id).or(legacy)
-        };
-        let text = readout_text(levels.as_ref().map(|levels| levels.as_slice()));
-        window.with_content_mask(Some(placement.mask), |window| {
-            // Shape only when this exact text has never been shaped: during
-            // a peak hold nothing here runs, and while markers fall the
-            // shared text-keyed cache turns per-track reshapes into one
-            // lookup per track (see [`ReadoutShapes`]).
-            let mut shapes = readouts.borrow_mut();
-            #[cfg(feature = "gpui-test")]
-            shapes.census.painted.insert(id, text.clone());
-            let Some(line) = shapes.line(&text, window) else {
-                return;
-            };
-            let _ = line.paint(
-                placement.bounds.origin,
-                px(READOUT_LINE_HEIGHT),
-                TextAlign::Center,
-                Some(placement.bounds.size.width),
-                window,
-                cx,
-            );
-        });
+                window.with_content_mask(Some(clipped.mask), |window| {
+                    crate::ui::widgets::meters::paint_channel_meter(
+                        live.bounds,
+                        levels.as_ref().map(|levels| levels.as_slice()),
+                        channels,
+                        &clips_latch,
+                        &mut labels,
+                        window,
+                        cx,
+                    );
+                });
+            }
+        }
+        if let Some(&placement) = frame.readouts.get(&id) {
+            let live = frame.live_placement(placement, Some(strip_layer));
+            let text = readout_text(levels.as_ref().map(|levels| levels.as_slice()));
+            for &clip_bounds in clips.as_slice() {
+                let hit = live.bounds.intersect(&clip_bounds);
+                if !is_non_empty_bounds(hit) {
+                    continue;
+                }
+                window.with_content_mask(
+                    Some(ContentMask {
+                        bounds: clip_bounds,
+                    }),
+                    |window| {
+                        // Shape only when this exact text has never been shaped: during
+                        // a peak hold nothing here runs, and while markers fall the
+                        // shared text-keyed cache turns per-track reshapes into one
+                        // lookup per track (see [`ReadoutShapes`]).
+                        let mut shapes = readouts.borrow_mut();
+                        #[cfg(feature = "gpui-test")]
+                        shapes.census.painted.insert(id, text.clone());
+                        let Some(line) = shapes.line(&text, window) else {
+                            return;
+                        };
+                        let _ = line.paint(
+                            live.bounds.origin,
+                            px(READOUT_LINE_HEIGHT),
+                            TextAlign::Center,
+                            Some(live.bounds.size.width),
+                            window,
+                            cx,
+                        );
+                    },
+                );
+            }
+        }
     }
     #[cfg(feature = "gpui-test")]
     {
@@ -1220,16 +1403,112 @@ fn paint_mixer_meter_frame(
 
 #[cfg(test)]
 mod tests {
-    use super::{Placement, readout_text};
+    use super::{
+        Placement, StripLayer, is_non_empty_bounds, readout_text, visible_clips_for_layer,
+    };
     use crate::ui::monitoring::DisplayLevel;
     use crate::ui::presentation::dbfs_text;
     use gpui_kit::{Bounds, ContentMask, point, px, size};
+    use moiren_core::graph::{LogicalGraph, NodeId, NodeKind};
 
     fn level(marker: f32) -> DisplayLevel {
         DisplayLevel {
             bar: 0.,
             marker,
             rms: 0.,
+        }
+    }
+
+    fn strip_layer(id: NodeId, x: f32, width: f32, mask_x: f32, mask_w: f32) -> StripLayer {
+        StripLayer {
+            id,
+            bounds: Bounds::new(point(px(x), px(0.)), size(px(width), px(400.))),
+            mask: ContentMask {
+                bounds: Bounds::new(point(px(mask_x), px(0.)), size(px(mask_w), px(400.))),
+            },
+        }
+    }
+
+    fn sample_nodes<const N: usize>() -> [NodeId; N] {
+        let mut graph = LogicalGraph::new();
+        std::array::from_fn(|_| graph.create_node(NodeKind::Gain, 2).unwrap())
+    }
+
+    #[test]
+    fn non_overlapping_strips_keep_their_full_bounds() {
+        let [a, b, c] = sample_nodes();
+        let layers = [
+            strip_layer(a, 0., 160., 0., 640.),
+            strip_layer(b, 160., 160., 0., 640.),
+            strip_layer(c, 320., 160., 0., 640.),
+        ];
+        for (index, layer) in layers.iter().enumerate() {
+            let clips = visible_clips_for_layer(&layers, index);
+            assert_eq!(clips.as_slice(), &[layer.bounds]);
+        }
+    }
+
+    #[test]
+    fn dragged_strip_clips_the_overlapping_half_of_resting_strips() {
+        let [a, b] = sample_nodes();
+        // Resting strip `a` occupies [0, 160]; dragged strip `b` (painted last)
+        // covers [80, 240], leaving only [0, 80] visible on strip `a`.
+        let right_overlap = [
+            strip_layer(a, 0., 160., 0., 640.),
+            strip_layer(b, 80., 160., 0., 640.),
+        ];
+        assert_eq!(
+            visible_clips_for_layer(&right_overlap, 0).as_slice(),
+            &[Bounds::new(point(px(0.), px(0.)), size(px(80.), px(400.)))]
+        );
+        assert_eq!(
+            visible_clips_for_layer(&right_overlap, 1).as_slice(),
+            &[right_overlap[1].bounds]
+        );
+
+        // Resting strip `a` occupies [160, 320]; dragged strip `b` covers [80, 240],
+        // leaving only [240, 320] visible on strip `a`.
+        let left_overlap = [
+            strip_layer(a, 160., 160., 0., 640.),
+            strip_layer(b, 80., 160., 0., 640.),
+        ];
+        assert_eq!(
+            visible_clips_for_layer(&left_overlap, 0).as_slice(),
+            &[Bounds::new(
+                point(px(240.), px(0.)),
+                size(px(80.), px(400.))
+            )]
+        );
+    }
+
+    #[test]
+    fn dragged_strip_fully_covering_a_resting_strip_leaves_no_clips() {
+        let [a, b] = sample_nodes();
+        let layers = [
+            strip_layer(a, 160., 160., 0., 640.),
+            strip_layer(b, 160., 160., 0., 640.),
+        ];
+        assert!(visible_clips_for_layer(&layers, 0).as_slice().is_empty());
+        assert_eq!(
+            visible_clips_for_layer(&layers, 1).as_slice(),
+            &[layers[1].bounds]
+        );
+    }
+
+    #[test]
+    fn disjoint_scroll_masks_never_occlude_each_other() {
+        let [a, b] = sample_nodes();
+        // Channel strip visible in [0, 300] and a docked strip whose raw
+        // bounds overlap [200, 360] outside its own mask [300, 660].
+        let layers = [
+            strip_layer(a, 140., 160., 0., 300.),
+            strip_layer(b, 200., 160., 300., 360.),
+        ];
+        let clips = visible_clips_for_layer(&layers, 0);
+        assert_eq!(clips.as_slice(), &[layers[0].bounds]);
+        for &clip in clips.as_slice() {
+            let dock_visible = layers[1].bounds.intersect(&layers[1].mask.bounds);
+            assert!(!is_non_empty_bounds(clip.intersect(&dock_visible)));
         }
     }
 
@@ -1263,6 +1542,7 @@ mod tests {
             mask: ContentMask {
                 bounds: Bounds::new(point(px(0.), px(89.)), size(px(23.), px(5.))),
             },
+            strip_origin: None,
         };
         assert!(
             placement.decorations_visible(),

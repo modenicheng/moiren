@@ -18,6 +18,7 @@ const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Debug, Default)]
 pub(crate) struct PerfModel {
     history: VecDeque<f32>,
+    dsp_history: VecDeque<f32>,
     totals: Option<(CpuTotals, Instant)>,
     /// The per-thread panel model (see [`ThreadPerf`]).
     thread_perf: ThreadPerf,
@@ -65,6 +66,16 @@ impl PerfModel {
         self.history.back().copied()
     }
 
+    /// Records one DSP average-load sample into the 60 s background history.
+    pub(crate) fn record_dsp(&mut self, average: Option<f32>) {
+        push_history(&mut self.dsp_history, average);
+    }
+
+    /// DSP average load history, oldest first.
+    pub(crate) fn dsp_history(&self) -> &VecDeque<f32> {
+        &self.dsp_history
+    }
+
     /// Lands one per-thread sample: OS thread accounting, the live registry
     /// rows, the control-side probe reads, and the master stream's cumulative
     /// RT counters from the observation ingest path. The first call only
@@ -87,15 +98,10 @@ impl PerfModel {
         &self.thread_perf
     }
 
-    /// The panel closed: thread baselines go the same way as the process
-    /// table, so reopening rebases instead of averaging over the gap.
-    pub(crate) fn forget_threads(&mut self) {
-        self.thread_perf = ThreadPerf::default();
-    }
-
     /// The panel's reset action: every UI-side baseline and event count
     /// restarts at the next sample; the RT counters are never touched.
     pub(crate) fn reset_threads(&mut self) {
+        self.dsp_history.clear();
         self.thread_perf.reset();
     }
 }
@@ -158,6 +164,8 @@ pub(crate) struct ThreadPerf {
     /// The master RT row's sparkline. Every row drawing its own would own
     /// the frame pipeline; the bottom total rides the retained system chart.
     master_history: VecDeque<f32>,
+    /// Total CPU share of Moiren's registered threads over the 60 s window.
+    moiren_history: VecDeque<f32>,
     /// Probe rates and figures of the last tick.
     service_wake_rate: Option<f32>,
     service_round_us: Option<u64>,
@@ -431,14 +439,21 @@ impl ThreadPerf {
         self.over_budget.iter().map(|(_, count)| count).sum()
     }
 
-    /// The master RT row's sparkline, one point per sample. The Other group
-    /// is a sum of strangers, not a thread to watch.
+    /// The master RT row's and Moiren total CPU sparklines, one point per
+    /// sample. The Other group is a sum of strangers, not a thread to watch.
     fn update_histories(&mut self, rows: &[ThreadRow]) {
         let master = rows
             .iter()
             .find(|row| MASTER_ROW_NAMES.contains(&row.name.as_str()))
             .and_then(|row| row.cpu_percent);
         push_history(&mut self.master_history, master);
+        let mut own = 0.;
+        let mut any = false;
+        for cpu in rows.iter().filter_map(|row| row.cpu_percent) {
+            own += cpu;
+            any = true;
+        }
+        push_history(&mut self.moiren_history, any.then_some(own));
     }
 
     /// The panel's reset action: baselines and event counts restart now, the
@@ -462,6 +477,7 @@ impl ThreadPerf {
         self.ui_fps = None;
         self.graph_fps = None;
         self.master_history.clear();
+        self.moiren_history.clear();
         self.other_percent = None;
         self.os_tick_at = None;
         self.rt_tick_at = None;
@@ -487,6 +503,11 @@ impl ThreadPerf {
     /// The master row's sparkline history, oldest first.
     pub(crate) fn master_history(&self) -> &VecDeque<f32> {
         &self.master_history
+    }
+
+    /// Sum of Moiren's registered thread CPU shares, oldest first.
+    pub(crate) fn moiren_history(&self) -> &VecDeque<f32> {
+        &self.moiren_history
     }
 
     /// Whether one OS sample landed (the panel's "Sampling…" state).
@@ -864,6 +885,37 @@ mod tests {
             CORES,
         );
         assert_eq!(model.threads().rows()[0].over_budget, 0);
+    }
+
+    #[test]
+    fn moiren_and_dsp_histories_record_across_ticks_and_clear_on_reset() {
+        let anchor = Instant::now();
+        let mut model = PerfModel::default();
+        let registry = vec![info(10, "moiren-professional-master", ThreadClass::Rt)];
+        model.ingest_threads(
+            vec![sample(10, 0, 0, 1)],
+            registry.clone(),
+            ProbeRead::default(),
+            None,
+            anchor,
+            CORES,
+        );
+        model.record_dsp(Some(1.5));
+        model.ingest_threads(
+            vec![sample(10, 400_000, 0, 1)],
+            registry,
+            ProbeRead::default(),
+            None,
+            anchor + Duration::from_secs(1),
+            CORES,
+        );
+        model.record_dsp(Some(2.5));
+        assert_eq!(model.threads().moiren_history().len(), 1);
+        assert_eq!(model.dsp_history().len(), 2);
+        assert!((model.dsp_history()[1] - 2.5).abs() < 1e-5);
+        model.reset_threads();
+        assert!(model.threads().moiren_history().is_empty());
+        assert!(model.dsp_history().is_empty());
     }
 
     #[test]

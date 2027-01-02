@@ -16,8 +16,9 @@ use gpui_kit::{AnyElement, Bounds, Pixels, Window, px};
 /// The menu box's width before it widens to its anchor chip.
 const MENU_WIDTH: f32 = 260.;
 const MENU_PAD: f32 = 4.;
-/// A small-size action button's row height, for placing and clamping.
-pub(super) const ROW_H: f32 = 30.;
+/// A small-size action button's row height (`ControlSize::Small.metrics().height`),
+/// for placing and clamping.
+pub(super) const ROW_H: f32 = 28.;
 const MAX_HEIGHT: f32 = 340.;
 
 /// One chip menu's element ids. They stay byte-stable: the tests and the

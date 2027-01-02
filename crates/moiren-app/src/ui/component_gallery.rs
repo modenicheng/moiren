@@ -13,6 +13,8 @@ use super::{
     WindowAction, WindowControlButton, WorkspaceTab,
 };
 use crate::ui::widgets::overlay_scrollbar::scroll_region;
+use crate::ui::widgets::segmented::{Segment, SegmentedControl};
+use moiren_ui_kit::theme::text::RoleText;
 
 const STATES: [SampleState; 5] = [
     SampleState::Default,
@@ -93,12 +95,11 @@ enum Group {
 }
 
 fn section(title: &'static str) -> Div {
-    div().flex().flex_col().gap(px(theme::SPACE_2)).child(
-        div()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(theme::TEXT_LG))
-            .child(title),
-    )
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_2))
+        .child(div().text_role(theme::TextRole::Heading).child(title))
 }
 
 fn row(label: impl Into<SharedString>, samples: Vec<AnyElement>) -> Div {
@@ -303,8 +304,7 @@ impl Render for ComponentGallery {
                             .gap(px(theme::SPACE_1))
                             .child(
                                 div()
-                                    .text_size(px(20.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_role(theme::TextRole::Title)
                                     .child("Moiren / Components"),
                             )
                             .child(
@@ -314,28 +314,27 @@ impl Render for ComponentGallery {
                                     .child("Navigation & Actions · Figma v0.1.2"),
                             ),
                     )
-                    .child(
-                        div().flex().gap(px(theme::SPACE_2)).children(
-                            [
-                                (Group::Buttons, "Buttons"),
-                                (Group::Icons, "Icons"),
-                                (Group::Navigation, "Navigation"),
-                            ]
-                            .into_iter()
-                            .map(|(group, label)| {
-                                ActionButton::new(label, label)
-                                    .variant(if self.group == group {
-                                        ButtonVariant::Primary
-                                    } else {
-                                        ButtonVariant::Ghost
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .child({
+                        let mut groups = SegmentedControl::new("gallery-groups");
+                        for (group, label) in [
+                            (Group::Buttons, "Buttons"),
+                            (Group::Icons, "Icons"),
+                            (Group::Navigation, "Navigation"),
+                        ] {
+                            groups = groups.item(
+                                Segment::new(
+                                    label,
+                                    self.group == group,
+                                    cx.listener(move |this, _, _, cx| {
                                         this.group = group;
                                         cx.notify();
-                                    }))
-                            }),
-                        ),
-                    ),
+                                    }),
+                                )
+                                .id(label),
+                            );
+                        }
+                        groups
+                    }),
             )
             .child(
                 scroll_region(
