@@ -170,16 +170,28 @@ pub(crate) fn mount(shell: &StudioShell, _window: &Window) -> AnyElement {
             "scrollbar-settings-scroll",
             ScrollbarAxis::Vertical,
         ));
-    let mut panel: AnyElement = shell
+    let panel: AnyElement = shell
         .settings
         .panel
         .clone()
         .cached(StyleRefinement::default().size_full())
         .into_any_element();
+    // The smoothing wrappers are mounted unconditionally: toggling them with
+    // the document/list would move the cached panel to a new element path and
+    // rebuild it a second time in the same notification. An unmounted list
+    // never moves its handle, so its wrapper stays idle.
+    let panel: AnyElement = SmoothScroll::new(
+        "smooth-scroll-settings-licenses",
+        &shell.settings.licenses.scroll(),
+        SmoothScroll::new(
+            "smooth-scroll-settings-plugins-library",
+            &shell.settings.plugins.library_scroll(),
+            panel,
+        ),
+    )
+    .into_any_element();
     if section == Section::Diagnostics && shell.settings.licenses.open.is_some() {
         let licenses_scroll = shell.settings.licenses.scroll();
-        panel = SmoothScroll::new("smooth-scroll-settings-licenses", &licenses_scroll, panel)
-            .into_any_element();
         if let Some(overlay) =
             sub_scroll_overlay(pane, &licenses_scroll, "scrollbar-settings-licenses")
         {
@@ -188,12 +200,6 @@ pub(crate) fn mount(shell: &StudioShell, _window: &Window) -> AnyElement {
     }
     if section == Section::Plugins && shell.settings.plugins.library_list_mounted.get() {
         let library_scroll = shell.settings.plugins.library_scroll();
-        panel = SmoothScroll::new(
-            "smooth-scroll-settings-plugins-library",
-            &library_scroll,
-            panel,
-        )
-        .into_any_element();
         if let Some(overlay) =
             sub_scroll_overlay(pane, &library_scroll, "scrollbar-settings-plugins-library")
         {
