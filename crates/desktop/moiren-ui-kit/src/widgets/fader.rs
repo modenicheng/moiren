@@ -686,7 +686,8 @@ impl Render for LinearSliderDrag {
 /// Horizontal linear slider (`0.0..=1.0`) styled with the same recessed
 /// workstation groove, neutral track fill, and slotted fader cap as [`fader`].
 /// `value: None` represents an unknown or mixed reading and renders the empty
-/// groove with no thumb so it never masquerades as `0%`.
+/// groove with no thumb so it never masquerades as `0%`; wheel travel never
+/// invents a baseline for an unknown reading.
 pub fn linear_slider(
     id: impl Into<ElementId>,
     value: Option<f32>,
@@ -833,7 +834,9 @@ pub fn linear_slider(
                         return;
                     };
                     cx.stop_propagation();
-                    let current = value.unwrap_or(0.);
+                    let Some(current) = value else {
+                        return;
+                    };
                     let next = match gesture {
                         ScrollGesture::Notch(notches) => {
                             quantize_unit(current + notches * step, step)
@@ -1015,7 +1018,7 @@ mod tests {
 /// deciding — or that reads the wrong delta component — fails here.
 #[cfg(all(test, feature = "gpui-test"))]
 mod gesture_tests {
-    use super::{SliderBehavior, fader};
+    use super::{SliderBehavior, fader, linear_slider};
     use gpui_kit::base::slider::SliderState;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
@@ -1176,6 +1179,66 @@ mod gesture_tests {
         assert!(
             (down.unwrap_or_default() - 0.4).abs() < 1e-6,
             "wheel down is one notch toward min: {down:?}"
+        );
+    }
+
+    struct LinearSliderView {
+        value: Option<f32>,
+        changes: Rc<Cell<usize>>,
+    }
+
+    impl Render for LinearSliderView {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _cx: &mut gpui_kit::Context<Self>,
+        ) -> impl IntoElement {
+            let changes = self.changes.clone();
+            div().p(px(20.)).w(px(240.)).child(linear_slider(
+                "linear-probe",
+                self.value,
+                true,
+                0.01,
+                None,
+                move |_, _| changes.set(changes.get() + 1),
+            ))
+        }
+    }
+
+    /// An unknown or mixed reading has no baseline: wheel travel and horizontal
+    /// trackpad pans must not write a value, even when the slider is enabled.
+    #[gpui_kit::test]
+    fn linear_slider_with_no_value_ignores_wheel_travel(cx: &mut gpui_kit::TestAppContext) {
+        let changes = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| LinearSliderView {
+            value: None,
+            changes: changes.clone(),
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        let bounds = cx.update(|window, _| window.find("linear-probe").bounds());
+        assert!(
+            bounds.size.width > px(0.),
+            "the linear slider must lay out: {bounds:?}"
+        );
+        let position = bounds.center();
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        for delta in [
+            ScrollDelta::Lines(point(1., 0.)),
+            ScrollDelta::Lines(point(-1., 0.)),
+            ScrollDelta::Pixels(point(px(30.), px(0.))),
+            ScrollDelta::Pixels(point(px(-30.), px(0.))),
+        ] {
+            cx.simulate_event(ScrollWheelEvent {
+                position,
+                delta,
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+            });
+        }
+        assert_eq!(
+            changes.get(),
+            0,
+            "wheel travel over an unknown reading must not invent a 0% baseline"
         );
     }
 }
