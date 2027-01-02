@@ -28,7 +28,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::ScrollbarHandle;
 use gpui_kit::{
-    AnyElement, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox,
+    AnyElement, App, Bounds, DispatchPhase, Element, ElementId, EntityId, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, IntoElement, LayoutId, Pixels, Point, ScrollWheelEvent,
     Window, point, px,
 };
@@ -44,6 +44,7 @@ pub struct SmoothScroll {
     handle: Rc<dyn ScrollbarHandle>,
     child: AnyElement,
     enabled: bool,
+    notify: Option<EntityId>,
 }
 
 impl SmoothScroll {
@@ -58,6 +59,7 @@ impl SmoothScroll {
             handle: Rc::new(handle.clone()),
             child: child.into_any_element(),
             enabled: true,
+            notify: None,
         }
     }
 
@@ -65,6 +67,17 @@ impl SmoothScroll {
     /// keeping the same element (and state key) in the tree.
     pub fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;
+        self
+    }
+
+    /// Also notifies `view` on every animation frame.
+    ///
+    /// Useful when this wrapper sits outside a cached panel whose cache owner
+    /// is a different view (the panel host observes that owner): notifying only
+    /// the currently rendering view repaints the wrapper and overlay, while the
+    /// owner still needs the offset change so the cached panel rebuilds.
+    pub fn notify_on_frame(mut self, view: EntityId) -> Self {
+        self.notify = Some(view);
         self
     }
 }
@@ -152,6 +165,7 @@ impl Element for SmoothScroll {
         let handle = self.handle.clone();
         let view = window.current_view();
         let enabled = self.enabled;
+        let notify = self.notify;
 
         // Capture runs in registration order, so this probe sees the offset
         // before the container's own Bubble listener applies the native delta.
@@ -198,7 +212,7 @@ impl Element for SmoothScroll {
                     state.smooth.clone(),
                     view,
                     window,
-                    move |position, _window, _cx| {
+                    move |position, _window, cx| {
                         let mut state = drive_state.borrow_mut();
                         // Programmatic offsets, scrollbar drags and edge clamps
                         // are external: the animation yields to them.
@@ -208,6 +222,9 @@ impl Element for SmoothScroll {
                         }
                         drive_handle.set_offset(position);
                         state.applied = position;
+                        if let Some(view) = notify {
+                            cx.notify(view);
+                        }
                     },
                 );
             }
