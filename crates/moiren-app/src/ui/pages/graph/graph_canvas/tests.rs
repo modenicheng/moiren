@@ -1612,40 +1612,59 @@ fn sidechain_fixture() -> (crate::service::AppSnapshot, SidechainIds) {
 fn sidechain_fixture_with(
     extend: impl FnOnce(&mut crate::service::ServiceGraph),
 ) -> (crate::service::AppSnapshot, SidechainIds) {
-    use crate::service::{GraphEdit, ServiceContext};
+    use crate::service::{GraphEdit, ServiceContext, ServiceGraph};
     use moiren_core::graph::NodeKind;
 
-    let mut service = crate::ui::shell::test_harness::chain_with_gain_pan();
-    service
-        .edit(GraphEdit::AddNode {
-            kind: NodeKind::Plugin,
-            channels: 2,
-        })
-        .unwrap();
-    extend(&mut service);
+    let mut service = ServiceGraph::default();
+    for kind in [NodeKind::Gain, NodeKind::Pan, NodeKind::Plugin] {
+        service
+            .edit(GraphEdit::AddNode { kind, channels: 2 })
+            .unwrap();
+    }
     let snapshot = service.snapshot();
-    let logical = &snapshot.graph;
     let id_of = |kind| {
-        logical
+        snapshot
+            .graph
             .nodes()
             .iter()
             .find(|node| node.kind() == kind)
             .unwrap()
             .id()
     };
-    let plugin = id_of(NodeKind::Plugin);
+    let source = id_of(NodeKind::Source);
     let gain = id_of(NodeKind::Gain);
     let pan = id_of(NodeKind::Pan);
+    let plugin = id_of(NodeKind::Plugin);
+    let source_out = snapshot.graph.get_node(source).unwrap().outputs()[0].id();
+    let gain_in = snapshot.graph.get_node(gain).unwrap().inputs()[0].id();
+    let gain_out = snapshot.graph.get_node(gain).unwrap().outputs()[0].id();
+    let pan_in = snapshot.graph.get_node(pan).unwrap().inputs()[0].id();
+    let pan_out = snapshot.graph.get_node(pan).unwrap().outputs()[0].id();
+    let plugin_main_in = snapshot.graph.get_node(plugin).unwrap().inputs()[0].id();
+    let plugin_out = snapshot.graph.get_node(plugin).unwrap().outputs()[0].id();
+    service
+        .edit(GraphEdit::Connect {
+            source: source_out,
+            destination: gain_in,
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::Connect {
+            source: gain_out,
+            destination: pan_in,
+        })
+        .unwrap();
+    extend(&mut service);
     let ids = SidechainIds {
         plugin,
-        plugin_main_in: logical.get_node(plugin).unwrap().inputs()[0].id(),
-        plugin_out: logical.get_node(plugin).unwrap().outputs()[0].id(),
-        source_out: logical.get_node(id_of(NodeKind::Source)).unwrap().outputs()[0].id(),
+        plugin_main_in,
+        plugin_out,
+        source_out,
         gain,
-        gain_in: logical.get_node(gain).unwrap().inputs()[0].id(),
-        gain_out: logical.get_node(gain).unwrap().outputs()[0].id(),
+        gain_in,
+        gain_out,
         pan,
-        pan_out: logical.get_node(pan).unwrap().outputs()[0].id(),
+        pan_out,
     };
     let mut context = ServiceContext::default();
     context.graph = service;
@@ -2139,10 +2158,10 @@ fn the_sidechain_slot_answers_its_own_hit_at_every_zoom() {
 
 #[test]
 fn a_compressor_card_counts_its_sidechain_input() {
-    use crate::service::{GraphEdit, ServiceContext};
+    use crate::service::{GraphEdit, ServiceContext, ServiceGraph};
     use moiren_core::graph::NodeKind;
 
-    let mut service = crate::ui::shell::test_harness::chain_with_gain_pan();
+    let mut service = ServiceGraph::default();
     service
         .edit(GraphEdit::AddNode {
             kind: NodeKind::Compressor,

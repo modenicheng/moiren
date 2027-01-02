@@ -509,7 +509,7 @@ fn graph_fractional_zoom_drag_hand_pan_and_fit_share_rendered_geometry(
 fn graph_rubber_band_selects_then_delete_removes_the_whole_selection(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         let nodes = shell
@@ -538,7 +538,7 @@ fn graph_rubber_band_selects_then_delete_removes_the_whole_selection(
     });
     settle_panels(cx);
     let frame = canvas_frame(&view, cx);
-    // Band from empty background over the first two node cards only.
+    // Band from empty background over both node cards.
     let start = frame.bounds.origin + point(px(20.), px(10.));
     let end = frame.bounds.origin + point(px(500.), px(170.));
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
@@ -553,7 +553,7 @@ fn graph_rubber_band_selects_then_delete_removes_the_whole_selection(
     });
     render(cx);
     cx.simulate_keystrokes("delete");
-    wait_for_graph(&view, cx, |graph| graph.nodes.len() == 2);
+    wait_for_graph(&view, cx, |graph| graph.nodes.is_empty());
     view.update(cx, |shell, _| {
         assert!(shell.selection.nodes.is_empty());
         assert!(shell.selection.node.is_none());
@@ -566,7 +566,7 @@ fn graph_rubber_band_selects_then_delete_removes_the_whole_selection(
 /// time. One undo now restores the whole band with its wiring.
 #[gpui_kit::test]
 fn graph_delete_on_a_band_is_a_single_undo_step(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         let nodes = shell
@@ -608,12 +608,12 @@ fn graph_delete_on_a_band_is_a_single_undo_step(cx: &mut gpui_kit::TestAppContex
         (graph.graph.clone(), graph.nodes.clone())
     });
     cx.simulate_keystrokes("delete");
-    wait_for_graph(&view, cx, |graph| graph.nodes.len() == 2);
+    wait_for_graph(&view, cx, |graph| graph.nodes.is_empty());
     // One journal step brings the whole band back, edges and states included.
     cx.update(|window, cx| {
         view.update(cx, |shell, cx| shell.undo_redo_graph(false, window, cx));
     });
-    wait_for_graph(&view, cx, |graph| graph.nodes.len() == 4);
+    wait_for_graph(&view, cx, |graph| graph.nodes.len() == 2);
     view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph;
         assert_eq!(graph.graph, before.0);
@@ -627,7 +627,7 @@ fn graph_delete_on_a_band_is_a_single_undo_step(cx: &mut gpui_kit::TestAppContex
 fn graph_curved_wire_click_after_fit_selects_real_edge_without_changing_topology(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
@@ -666,7 +666,7 @@ fn graph_curved_wire_click_after_fit_selects_real_edge_without_changing_topology
             Some((edge.src_port(), edge.dst_port()))
         );
         assert!(shell.selection.node.is_none());
-        assert_eq!(state.snapshot.graph.graph.edges().len(), 3);
+        assert_eq!(state.snapshot.graph.graph.edges().len(), 1);
     });
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -686,7 +686,7 @@ fn graph_curved_wire_click_after_fit_selects_real_edge_without_changing_topology
     });
     wait_for_graph(&view, cx, |graph| graph.graph.edges()[0].params().gain > 1.);
     view.update(cx, |shell, cx| {
-        assert_eq!(shell.state.read(cx).snapshot.graph.graph.edges().len(), 3);
+        assert_eq!(shell.state.read(cx).snapshot.graph.graph.edges().len(), 1);
         assert!(shell.selection.route.is_some());
     });
     finish_service(runtime);

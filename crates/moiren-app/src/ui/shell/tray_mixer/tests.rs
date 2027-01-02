@@ -40,9 +40,7 @@ fn opening_the_tray_preserves_the_workstation_palette(cx: &mut TestAppContext) {
 
     cx.update(gpui_kit::init);
     cx.update(theme::apply_component_tokens);
-    let mut context = crate::service::ServiceContext::default();
-    context.graph = crate::ui::shell::test_harness::chain_with_gain_pan();
-    let runtime = ServiceRuntime::spawn_with_context(crate::service::CoreDriver, context).unwrap();
+    let runtime = ServiceRuntime::spawn().unwrap();
     let handle = runtime.handle();
     let snapshot = crate::ui::state::initial_snapshot(&handle).unwrap();
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
@@ -64,9 +62,7 @@ fn opening_the_tray_preserves_the_workstation_palette(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn tray_mixer_hot_layer_paints_the_strips_registered_meter_tracks(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let mut context = crate::service::ServiceContext::default();
-    context.graph = crate::ui::shell::test_harness::chain_with_gain_pan();
-    let runtime = ServiceRuntime::spawn_with_context(crate::service::CoreDriver, context).unwrap();
+    let runtime = ServiceRuntime::spawn().unwrap();
     let handle = runtime.handle();
     let snapshot = crate::ui::state::initial_snapshot(&handle).unwrap();
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
@@ -129,7 +125,6 @@ fn tray_subtitles_use_configured_device_and_virtual_export_names() {
     use std::sync::Arc;
 
     let mut context = ServiceContext::default();
-    context.graph = crate::ui::shell::test_harness::chain_with_gain_pan();
     context.audio_settings.backend = AudioBackend::Wasapi;
     context.catalog = Arc::new(DeviceCatalog {
         inputs: vec![DeviceRow {
@@ -202,7 +197,13 @@ fn tray_subtitles_use_configured_device_and_virtual_export_names() {
 fn tray_mixer_lists_audio_strips_and_applies_mute_immediately(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let mut context = crate::service::ServiceContext::default();
-    context.graph = crate::ui::shell::test_harness::chain_with_gain_pan();
+    context
+        .graph
+        .edit(crate::service::GraphEdit::AddNode {
+            kind: NodeKind::Gain,
+            channels: 2,
+        })
+        .expect("the gain node is accepted");
     let runtime = ServiceRuntime::spawn_with_context(crate::service::CoreDriver, context).unwrap();
     let handle = runtime.handle();
     let snapshot = crate::ui::state::initial_snapshot(&handle).unwrap();
@@ -253,13 +254,19 @@ fn tray_mixer_lists_audio_strips_and_applies_mute_immediately(cx: &mut TestAppCo
 /// the input and media-playlist sources, buses and sinks. The media playlist
 /// node is a source like the input node — it owns the same channel-strip gain
 /// the card's right fader and the Mixer strip edit — so the tray must list it;
-/// DSP shaping (the fixed chain's Gain here) stays in the main mixer.
+/// DSP shaping (the added Gain here) stays in the main mixer.
 #[test]
 fn strip_ids_lists_the_media_playlist_source_and_leaves_dsp_out() {
     use crate::service::{GraphEdit, ServiceContext};
 
     let mut context = ServiceContext::default();
-    context.graph = crate::ui::shell::test_harness::chain_with_gain_pan();
+    context
+        .graph
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Gain,
+            channels: 2,
+        })
+        .expect("the gain node is accepted");
     context
         .graph
         .edit(GraphEdit::AddNode {
@@ -315,9 +322,7 @@ fn strip_ids_lists_the_media_playlist_source_and_leaves_dsp_out() {
 #[gpui_kit::test]
 fn tray_mixer_fader_drag_edits_the_gain(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let mut context = crate::service::ServiceContext::default();
-    context.graph = crate::ui::shell::test_harness::chain_with_gain_pan();
-    let runtime = ServiceRuntime::spawn_with_context(crate::service::CoreDriver, context).unwrap();
+    let runtime = ServiceRuntime::spawn().unwrap();
     let handle = runtime.handle();
     let snapshot = crate::ui::state::initial_snapshot(&handle).unwrap();
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
@@ -362,9 +367,7 @@ fn tray_mixer_fader_drag_edits_the_gain(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn tray_mixer_fader_wheel_steps_and_double_click_resets(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let mut context = crate::service::ServiceContext::default();
-    context.graph = crate::ui::shell::test_harness::chain_with_gain_pan();
-    let runtime = ServiceRuntime::spawn_with_context(crate::service::CoreDriver, context).unwrap();
+    let runtime = ServiceRuntime::spawn().unwrap();
     let handle = runtime.handle();
     let snapshot = crate::ui::state::initial_snapshot(&handle).unwrap();
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
@@ -488,9 +491,7 @@ fn flyout_meter_layout_renders_one_centered_bar_for_mono_and_two_for_stereo() {
 #[gpui_kit::test]
 fn tray_mixer_scrollbar_stays_live_outside_cached_panel(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let mut context = crate::service::ServiceContext::default();
-    context.graph = crate::ui::shell::test_harness::chain_with_gain_pan();
-    let runtime = ServiceRuntime::spawn_with_context(crate::service::CoreDriver, context).unwrap();
+    let runtime = ServiceRuntime::spawn().unwrap();
     let handle = runtime.handle();
     let snapshot = crate::ui::state::initial_snapshot(&handle).unwrap();
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));

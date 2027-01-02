@@ -2216,7 +2216,7 @@ fn balance_label_click_to_type_commits_valid_and_rejects_invalid(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn node_gain_and_pan_readouts_commit_their_own_parameters(cx: &mut TestAppContext) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     view.update(cx, |shell, cx| {
         shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
@@ -2224,20 +2224,7 @@ fn node_gain_and_pan_readouts_commit_their_own_parameters(cx: &mut TestAppContex
         cx.notify();
     });
     cx.update(|window, cx| window.render_frame(cx));
-    let gain_id = view.update(cx, |shell, cx| {
-        let graph = &shell.state.read(cx).snapshot.graph;
-        graph
-            .nodes
-            .iter()
-            .find(|node| {
-                graph
-                    .graph
-                    .get_node(node.id)
-                    .is_ok_and(|logical| logical.kind() == NodeKind::Gain)
-            })
-            .unwrap()
-            .id
-    });
+    let gain_id = add_node(&view, cx, NodeKind::Gain, 2);
 
     // The Gain node's strip fader edits mixer.gain; its "Requested" field is
     // a separate family editing the node's own DSP gain.

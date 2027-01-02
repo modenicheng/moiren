@@ -7,12 +7,12 @@ use super::*;
 /// SD-1).
 #[gpui_kit::test]
 fn inspector_panel_rebuilds_when_a_nested_editor_moves(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, cx| {
         window.resize(gpui_kit::size(px(1440.), px(900.)));
         window.render_frame(cx);
     });
-    let gain = view.update(cx, |shell, cx| {
+    let source = view.update(cx, |shell, cx| {
         shell
             .state
             .read(cx)
@@ -21,14 +21,14 @@ fn inspector_panel_rebuilds_when_a_nested_editor_moves(cx: &mut gpui_kit::TestAp
             .graph
             .nodes()
             .iter()
-            .find(|node| node.kind() == moiren_core::graph::NodeKind::Gain)
-            .expect("fixed session graph holds a gain node")
+            .find(|node| node.kind() == moiren_core::graph::NodeKind::Source)
+            .expect("default session graph holds a source node")
             .id()
     });
     view.update(cx, |shell, cx| {
         shell.presentation.workspace = pages::WorkspaceView::Page(pages::Page::Graph);
         shell.chrome.inspector_open = true;
-        shell.selection.node = Some(gain);
+        shell.selection.node = Some(source);
         cx.notify();
     });
     settle_panels(cx);
@@ -36,7 +36,7 @@ fn inspector_panel_rebuilds_when_a_nested_editor_moves(cx: &mut gpui_kit::TestAp
     // key-change rebuild so the baseline counts only nested-driven rebuilds.
     cx.update(|window, cx| {
         window.click(
-            gpui_kit::SharedString::from(format!("balance-label-{gain:?}")),
+            gpui_kit::SharedString::from(format!("balance-label-{source:?}")),
             cx,
         );
         window.render_frame(cx);
@@ -45,10 +45,10 @@ fn inspector_panel_rebuilds_when_a_nested_editor_moves(cx: &mut gpui_kit::TestAp
     let input = view.update(cx, |shell, _| {
         assert_eq!(
             shell.mixer.presentation.editing_balance,
-            Some(gain),
+            Some(source),
             "the editor must be open for the keystroke to be nested"
         );
-        shell.mixer.presentation.balance_inputs[&gain].clone()
+        shell.mixer.presentation.balance_inputs[&source].clone()
     });
     let before = view.read_with(cx, |shell, _| shell.trace.borrow().inspector_renders);
     // One keystroke's worth of editor movement: notifies the InputState and
@@ -78,12 +78,12 @@ fn inspector_panel_rebuilds_when_a_nested_editor_moves(cx: &mut gpui_kit::TestAp
 /// sees and what it paints.
 #[gpui_kit::test]
 fn inspector_hot_layer_paints_the_registered_meter_tracks(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, cx| {
         window.resize(gpui_kit::size(px(1440.), px(900.)));
         window.render_frame(cx);
     });
-    let gain = view.update(cx, |shell, cx| {
+    let source = view.update(cx, |shell, cx| {
         shell
             .state
             .read(cx)
@@ -92,14 +92,14 @@ fn inspector_hot_layer_paints_the_registered_meter_tracks(cx: &mut gpui_kit::Tes
             .graph
             .nodes()
             .iter()
-            .find(|node| node.kind() == moiren_core::graph::NodeKind::Gain)
-            .expect("fixed session graph holds a gain node")
+            .find(|node| node.kind() == moiren_core::graph::NodeKind::Source)
+            .expect("default session graph holds a source node")
             .id()
     });
     view.update(cx, |shell, cx| {
         shell.presentation.workspace = pages::WorkspaceView::Page(pages::Page::Graph);
         shell.chrome.inspector_open = true;
-        shell.selection.node = Some(gain);
+        shell.selection.node = Some(source);
         cx.notify();
     });
     settle_panels(cx);

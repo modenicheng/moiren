@@ -6,7 +6,7 @@ fn compressor_inspector_edits_only_its_selected_node_and_hides_on_other_selectio
 ) {
     use crate::service::GraphEdit;
     use moiren_core::graph::NodeKind;
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
     view.update(cx, |shell, cx| {
         shell.state.update(cx, |state, _| {
@@ -83,14 +83,14 @@ fn compressor_inspector_edits_only_its_selected_node_and_hides_on_other_selectio
                 .filter(|node| node.id != id)
                 .all(|node| node.compressor == Default::default())
         );
-        let gain = snapshot
+        let source = snapshot
             .graph
             .nodes()
             .iter()
-            .find(|node| node.kind() == NodeKind::Gain)
+            .find(|node| node.kind() == NodeKind::Source)
             .unwrap()
             .id();
-        shell.selection.node = Some(gain);
+        shell.selection.node = Some(source);
         cx.notify();
     });
     render(cx);
@@ -103,7 +103,7 @@ fn inspector_hosts_the_headline_visualization_for_eq_and_dynamics(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     use moiren_core::graph::NodeKind;
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
     // The EQ inspector hosts the draggable curve editor and the Q readout.
     let eq = add_node(&view, cx, NodeKind::Eq);
@@ -165,7 +165,7 @@ fn recorder_library_spawn_paints_strip_and_inspector_without_panicking(
 ) {
     use moiren_core::graph::NodeKind;
 
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
     // The recorder template sits below the fold of the default library
     // viewport; scroll the library panel to reveal it.
@@ -302,7 +302,7 @@ fn failed_recorder_session_wraps_the_diagnostic_in_its_wash_container(
 ) {
     use moiren_core::graph::NodeKind;
 
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1200.))));
     let id = add_node(&view, cx, NodeKind::Recorder);
     view.update(cx, |shell, cx| {
@@ -367,7 +367,7 @@ fn builtin_library_creation_opens_real_inspector_controls_and_updates_candidate_
 ) {
     use moiren_core::graph::NodeKind;
 
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
 
     cx.update(|window, cx| window.click("add-Parametric EQ", cx));
@@ -499,7 +499,7 @@ fn spawn_source_template(
 fn virtual_device_template_spawns_a_class_filtered_source_picker(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
     render(cx);
     let id = spawn_source_template(&view, cx, "add-Virtual device");
@@ -609,7 +609,7 @@ fn virtual_device_template_spawns_a_class_filtered_source_picker(
 /// and a tone node offers the generator alone.
 #[gpui_kit::test]
 fn physical_and_tone_templates_keep_their_own_picker_classes(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
     render(cx);
 
@@ -666,7 +666,7 @@ fn materialized_classes_survive_binding_changes_the_picker_never_offered(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     use moiren_core::graph::NodeKind;
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
     render(cx);
     let source = view.update(cx, |shell, cx| {
@@ -733,7 +733,7 @@ fn materialized_classes_survive_binding_changes_the_picker_never_offered(
 fn channel_mapper_inspector_edits_a_weighted_matrix_candidate(cx: &mut gpui_kit::TestAppContext) {
     use moiren_core::graph::NodeKind;
 
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
 
     cx.update(|window, cx| {
@@ -810,7 +810,7 @@ fn channel_mapper_inspector_edits_a_weighted_matrix_candidate(cx: &mut gpui_kit:
 fn graph_inspector_reports_observation_without_candidate_boundary_copy(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
     view.update(cx, |shell, cx| {
         let id = shell.state.read(cx).snapshot.graph.graph.nodes()[1].id();
@@ -1277,7 +1277,7 @@ fn plugin_picker_assignment_adapts_unwired_node_width(cx: &mut gpui_kit::TestApp
 fn inspector_balance_rotates_relative_to_its_start_and_resets_to_center(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     let id = view.update(cx, |shell, cx| {
         let id = shell.state.read(cx).snapshot.graph.nodes[1].id;
         shell.selection.node = Some(id);
@@ -1355,7 +1355,7 @@ fn wheel_inspector_dial(dial: Point<Pixels>, lines: f32, cx: &mut VisualTestCont
 #[gpui_kit::test]
 fn inspector_stereo_position_dials_step_the_shared_pan_step(cx: &mut gpui_kit::TestAppContext) {
     use crate::ui::editors::PAN_STEP;
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
     let pan_node = add_node(&view, cx, moiren_core::graph::NodeKind::Pan);
     view.update(cx, |shell, cx| {
@@ -1450,7 +1450,7 @@ fn inspector_stereo_position_dials_step_the_shared_pan_step(cx: &mut gpui_kit::T
 #[gpui_kit::test]
 fn graph_card_pan_knob_wheels_the_shared_stereo_step(cx: &mut gpui_kit::TestAppContext) {
     use crate::ui::editors::PAN_STEP;
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
     let pan_node = add_node(&view, cx, moiren_core::graph::NodeKind::Pan);
     // A flat camera keeps the card where the geometry test places it, and
@@ -1521,7 +1521,7 @@ fn inspector_dial_refusal_keeps_the_text_until_a_valid_entry_or_escape(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     use moiren_core::graph::NodeKind;
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
     // Headless windows start inactive; without activation blur/focus paths
     // are blank and real Escape dispatch would not reach the focused input.

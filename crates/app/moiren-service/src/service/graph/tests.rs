@@ -579,9 +579,9 @@ fn ducker_controls_are_live_external_only_and_undoable() {
 
 #[test]
 fn sidechain_edits_reject_owner_and_value_mismatches_transactionally() {
-    let mut service = default_chain_with_gain_pan();
+    let mut service = ServiceGraph::default();
     let node = dynamics_node(&mut service, NodeKind::Compressor);
-    let (source, _, _, _) = ids(&service);
+    let (source, _) = io_ids(&service);
     let edit = |processor, parameter, value| GraphEdit::SetSidechainParameter {
         node,
         processor,
@@ -735,7 +735,7 @@ fn compressor_prepares_the_sidechain_initial_values_from_state() {
     use moiren_engine::host::{NodeConfig, ParameterTarget};
     use moiren_engine::processor::Compressor;
 
-    let mut service = default_chain_with_gain_pan();
+    let mut service = ServiceGraph::default();
     let compressor = dynamics_node(&mut service, NodeKind::Compressor);
     for (parameter, value) in [
         (SidechainParameter::Source, BuiltinValue::Int(1)),
@@ -755,7 +755,7 @@ fn compressor_prepares_the_sidechain_initial_values_from_state() {
             })
             .unwrap();
     }
-    let (_, _, _, sink) = ids(&service);
+    let (_, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
@@ -808,7 +808,7 @@ fn gate_and_limiter_prepare_full_initial_values_from_state() {
     use moiren_engine::host::{NodeConfig, ParameterTarget};
     use moiren_engine::processor::{Gate, Limiter};
 
-    let mut service = default_chain_with_gain_pan();
+    let mut service = ServiceGraph::default();
     let gate = dynamics_node(&mut service, NodeKind::Gate);
     let limiter = dynamics_node(&mut service, NodeKind::Limiter);
     // Push every kernel parameter off its default: the seven direct Gate
@@ -863,7 +863,7 @@ fn gate_and_limiter_prepare_full_initial_values_from_state() {
                 .unwrap();
         }
     }
-    let (_, _, _, sink) = ids(&service);
+    let (_, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
@@ -932,10 +932,10 @@ fn gate_and_limiter_configs_stay_static_across_parameter_edits() {
     use moiren_engine::host::ParameterTarget;
     use moiren_engine::processor::{Gate, Limiter};
 
-    let mut service = default_chain_with_gain_pan();
+    let mut service = ServiceGraph::default();
     let gate = dynamics_node(&mut service, NodeKind::Gate);
     let limiter = dynamics_node(&mut service, NodeKind::Limiter);
-    let (_, _, _, sink) = ids(&service);
+    let (_, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
@@ -1023,10 +1023,10 @@ fn builtin_state_none_prepares_default_gate_and_limiter_shapes_and_values() {
     use moiren_engine::host::{NodeConfig, ParameterTarget};
     use moiren_engine::processor::{Gate, GateSettings, Limiter, LimiterSettings};
 
-    let mut service = default_chain_with_gain_pan();
+    let mut service = ServiceGraph::default();
     let gate = dynamics_node(&mut service, NodeKind::Gate);
     let limiter = dynamics_node(&mut service, NodeKind::Limiter);
-    let (_, _, _, sink) = ids(&service);
+    let (_, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
@@ -1261,10 +1261,10 @@ fn gate_ratio_and_knee_edits_update_state_and_the_realtime_channel() {
 
 #[test]
 fn gate_parameter_edits_reject_other_nodes_and_processors_transactionally() {
-    let mut service = default_chain_with_gain_pan();
+    let mut service = ServiceGraph::default();
     let limiter = dynamics_node(&mut service, NodeKind::Limiter);
     let compressor = dynamics_node(&mut service, NodeKind::Compressor);
-    let (source, _, _, _) = ids(&service);
+    let (source, _) = io_ids(&service);
     let before = service.snapshot();
     for rejected in [
         // The gate ratio and knee belong to no other processor, and
@@ -1419,8 +1419,8 @@ fn validate_node_state_rejects_gate_ratio_and_knee_outside_their_domains() {
 fn default_project_resolves_processing_rate_and_profile_buffers() {
     use crate::service::{AudioLatencyProfile, AudioSettings};
     use moiren_engine::host::NodeConfig;
-    let mut service = default_chain_with_gain_pan();
-    let (source, _, _, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindSource {
             node: source,
@@ -1495,8 +1495,8 @@ fn default_project_resolves_processing_rate_and_profile_buffers() {
 #[test]
 fn capture_only_and_empty_graphs_prepare_without_a_sink_or_summary() {
     use crate::service::{AudioLatencyProfile, AudioSettings};
-    let mut service = default_chain_with_gain_pan();
-    let (source, _, _, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindSource {
             node: source,
@@ -1550,8 +1550,8 @@ fn configured_project_resolves_each_endpoint_and_preserves_clock_roles() {
         node::{DeviceMode, InputSource},
     };
     let driver = "asio:{01234567-89AB-CDEF-0123-456789ABCDEF}";
-    let mut service = default_chain_with_gain_pan();
-    let (source, _, _, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindSource {
             node: source,
@@ -1572,7 +1572,7 @@ fn configured_project_resolves_each_endpoint_and_preserves_clock_roles() {
             channels: 2,
         })
         .unwrap();
-    let second = service.snapshot().graph.nodes()[4].id();
+    let second = service.snapshot().graph.nodes()[2].id();
     service
         .edit(GraphEdit::BindOutput {
             node: second,
@@ -1661,8 +1661,8 @@ fn configured_project_resolves_each_endpoint_and_preserves_clock_roles() {
 fn configured_project_reports_the_second_asio_driver_at_its_node() {
     use crate::service::{AudioLatencyProfile, AudioSettings};
 
-    let mut service = default_chain_with_gain_pan();
-    let (source, _, _, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindSource {
             node: source,
@@ -1695,8 +1695,8 @@ fn software_tone_does_not_inherit_physical_stream_options() {
         AudioBackend, AudioLatencyProfile, AudioSettings, SampleFormat, StreamSettings,
     };
     use moiren_engine::{host::NodeConfig, node::DeviceMode};
-    let mut service = default_chain_with_gain_pan();
-    let (source, _, _, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
@@ -1742,8 +1742,22 @@ fn managed_project_translates_every_io_and_stereo_parameter() {
     use moiren_core::protocol::ParamValue;
     use moiren_engine::host::{NodeConfig, ParameterTarget};
     use moiren_engine::processor::Pan;
-    let mut service = default_chain_with_gain_pan();
-    let (_, _, pan, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (_, sink) = io_ids(&service);
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Pan,
+            channels: 2,
+        })
+        .unwrap();
+    let pan = service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .find(|n| n.kind() == NodeKind::Pan)
+        .unwrap()
+        .id();
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
@@ -1769,8 +1783,8 @@ fn managed_project_translates_every_io_and_stereo_parameter() {
         })
         .unwrap();
     let snapshot = service.snapshot();
-    let extra_source = snapshot.graph.nodes()[4].id();
-    let extra_sink = snapshot.graph.nodes()[5].id();
+    let extra_source = snapshot.graph.nodes()[3].id();
+    let extra_sink = snapshot.graph.nodes()[4].id();
     service
         .edit(GraphEdit::BindSource {
             node: extra_source,
@@ -1813,8 +1827,8 @@ fn managed_project_translates_every_io_and_stereo_parameter() {
 
 #[test]
 fn create_virtual_playback_and_bind_is_one_undo_step() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, _, _, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     let endpoint_id = moiren_engine::node::VirtualEndpointId::from_bytes([0x43; 16]);
     let create = |node| GraphEdit::CreateVirtualPlayback {
         endpoint_id,
@@ -1838,8 +1852,8 @@ fn create_virtual_playback_and_bind_is_one_undo_step() {
 fn clearing_virtual_io_releases_the_export_binding() {
     use crate::service::ExportDirection;
     for direction in [ExportDirection::Playback, ExportDirection::Microphone] {
-        let mut service = default_chain_with_gain_pan();
-        let (source, _, _, sink) = ids(&service);
+        let mut service = ServiceGraph::default();
+        let (source, sink) = io_ids(&service);
         let node = if direction == ExportDirection::Playback {
             source
         } else {
@@ -1868,8 +1882,8 @@ fn vad_exports_bind_to_opposite_app_io_directions_and_replace_physical_bindings_
         node::{InputSource, OutputTarget, VirtualEndpointId},
     };
 
-    let mut service = default_chain_with_gain_pan();
-    let (source, _, _, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindSource {
             node: source,
@@ -1974,8 +1988,8 @@ fn vad_export_binding_rejects_wrong_node_shape_without_partial_changes() {
     use crate::service::{ExportDirection, ExportIntent};
     use moiren_engine::node::VirtualEndpointId;
 
-    let mut service = default_chain_with_gain_pan();
-    let (source, _, _, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     let playback = VirtualEndpointId::from_bytes([0xb1; 16]);
     service
         .edit(GraphEdit::SetExports(vec![ExportIntent {
@@ -2003,59 +2017,39 @@ fn vad_export_binding_rejects_wrong_node_shape_without_partial_changes() {
     assert_ne!(source, sink);
 }
 
-fn default_chain_with_gain_pan() -> ServiceGraph {
-    let mut graph = moiren_core::graph::LogicalGraph::new();
-    let chain = [
-        NodeKind::Source,
-        NodeKind::Gain,
-        NodeKind::Pan,
-        NodeKind::Sink,
-    ];
-    let mut chain_ids = Vec::new();
-    for kind in chain {
-        chain_ids.push(graph.create_node(kind, 2).expect("4-node test chain"));
+fn io_ids(service: &ServiceGraph) -> (NodeId, NodeId) {
+    let nodes = service.snapshot.graph.nodes();
+    (nodes[0].id(), nodes[1].id())
+}
+
+fn splice_nodes(service: &mut ServiceGraph, kinds: &[NodeKind]) -> Vec<NodeId> {
+    let (source, sink) = io_ids(service);
+    let edge = service.snapshot.graph.edges()[0].id();
+    service.edit(GraphEdit::Disconnect(edge)).unwrap();
+    let mut added = Vec::with_capacity(kinds.len());
+    for &kind in kinds {
+        service
+            .edit(GraphEdit::AddNode { kind, channels: 2 })
+            .unwrap();
+        added.push(service.snapshot.graph.nodes().last().unwrap().id());
     }
-    for pair in chain_ids.windows(2) {
-        graph
-            .connect(
-                graph.get_node(pair[0]).unwrap().outputs()[0].id(),
-                graph.get_node(pair[1]).unwrap().inputs()[0].id(),
-                moiren_core::graph::SendParams::default(),
-            )
-            .expect("4-node test chain");
+    let mut chain = Vec::with_capacity(kinds.len() + 2);
+    chain.push(source);
+    chain.extend_from_slice(&added);
+    chain.push(sink);
+    for pair in chain.windows(2) {
+        let graph = &service.snapshot.graph;
+        let out_port = graph.get_node(pair[0]).unwrap().outputs()[0].id();
+        let in_port = graph.get_node(pair[1]).unwrap().inputs()[0].id();
+        service
+            .edit(GraphEdit::Connect {
+                source: out_port,
+                destination: in_port,
+            })
+            .unwrap();
     }
-    let nodes = graph
-        .nodes()
-        .iter()
-        .map(|node| GraphNodeState {
-            id: node.id(),
-            label: crate::service::default_label(node.kind()).into(),
-            gain: if node.kind() == NodeKind::Gain {
-                0.0
-            } else {
-                1.0
-            },
-            pan: 0.0,
-            mono: false,
-            swap: false,
-            mixer: MixerState::default(),
-            compressor: CompressorState::default(),
-            builtin: BuiltinState::for_kind(node.kind()),
-            source: (node.kind() == NodeKind::Source).then_some(InputSelection::Tone {
-                frequency_hz: 440.0,
-            }),
-            output_endpoint_id: None,
-            plugin: None,
-            tint: None,
-            media: (node.kind() == NodeKind::MediaPlaylist)
-                .then_some(crate::service::MediaState::empty()),
-        })
-        .collect();
-    let mut service = ServiceGraph::default();
-    service.replace(graph, nodes).expect("4-node test chain");
     service.clear_history();
-    service.snapshot.candidate_revision = 1;
-    service
+    added
 }
 
 #[test]
@@ -2096,10 +2090,6 @@ fn default_graph_is_direct_source_to_sink_and_mutes_sink_on_configure_session() 
     assert_eq!(summary.pan, -0.25);
 }
 
-fn ids(service: &ServiceGraph) -> (NodeId, NodeId, NodeId, NodeId) {
-    let nodes = service.snapshot.graph.nodes();
-    (nodes[0].id(), nodes[1].id(), nodes[2].id(), nodes[3].id())
-}
 fn render(service: &ServiceGraph) -> Vec<f32> {
     use moiren_engine::boundary::ConstantSource;
     use moiren_engine::{
@@ -2176,11 +2166,11 @@ fn render(service: &ServiceGraph) -> Vec<f32> {
 
 #[test]
 fn rejected_edits_are_atomic_and_do_not_consume_revision_or_node_ids() {
-    let mut service = default_chain_with_gain_pan();
-    let (_, gain, pan, _) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     let before = service.snapshot();
-    let output = before.graph.get_node(pan).unwrap().outputs()[0].id();
-    let input = before.graph.get_node(gain).unwrap().inputs()[0].id();
+    let output = before.graph.get_node(source).unwrap().outputs()[0].id();
+    let input = before.graph.get_node(sink).unwrap().inputs()[0].id();
     assert!(
         service
             .edit(GraphEdit::Connect {
@@ -2196,9 +2186,12 @@ fn rejected_edits_are_atomic_and_do_not_consume_revision_or_node_ids() {
     assert!(after.last_error.is_some());
     assert!(
         service
-            .edit(GraphEdit::SetGain {
-                node: gain,
-                gain: f64::NAN
+            .edit(GraphEdit::SetMixer {
+                node: sink,
+                state: MixerState {
+                    gain: f64::NAN,
+                    ..Default::default()
+                },
             })
             .is_err()
     );
@@ -2207,33 +2200,33 @@ fn rejected_edits_are_atomic_and_do_not_consume_revision_or_node_ids() {
 
 #[test]
 fn core_graph_rejections_record_category_keys_not_core_display_text() {
-    let mut service = default_chain_with_gain_pan();
-    let (_, gain, pan, _) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     let before = service.snapshot();
-    let pan_out = before.graph.get_node(pan).unwrap().outputs()[0].id();
-    let gain_in = before.graph.get_node(gain).unwrap().inputs()[0].id();
+    let source_out = before.graph.get_node(source).unwrap().outputs()[0].id();
+    let sink_in = before.graph.get_node(sink).unwrap().inputs()[0].id();
 
     // Core `InputAlreadyConnected` used to reach the fault cause as its
     // developer Display sentence ("the input port already has an incoming
     // edge"); the closed rejection now projects to the catalogued category key.
     let cause = service
         .edit(GraphEdit::Connect {
-            source: pan_out,
-            destination: gain_in,
+            source: source_out,
+            destination: sink_in,
         })
         .unwrap_err();
     assert_eq!(cause, "The route conflicts with the existing wiring");
     let after = service.snapshot();
     assert_eq!(after.last_error.as_deref(), Some(cause.as_str()));
     assert!(after.faults.iter().any(|fault| {
-        fault.subject == GraphSubject::Route(pan_out, gain_in) && fault.cause == cause
+        fault.subject == GraphSubject::Route(source_out, sink_in) && fault.cause == cause
     }));
     assert_eq!(before.graph, after.graph);
     assert_eq!(before.nodes, after.nodes);
     assert_eq!(before.candidate_revision, after.candidate_revision);
 
     // The port helper's kind check yields core `FixedPortLayout`.
-    let cause = service.edit(GraphEdit::AddBusInput(gain)).unwrap_err();
+    let cause = service.edit(GraphEdit::AddBusInput(sink)).unwrap_err();
     assert_eq!(
         cause,
         "Only Bus inputs can be added or removed independently"
@@ -2247,7 +2240,7 @@ fn core_graph_rejections_record_category_keys_not_core_display_text() {
             .snapshot()
             .faults
             .iter()
-            .any(|fault| { fault.subject == GraphSubject::Node(gain) && fault.cause == cause })
+            .any(|fault| { fault.subject == GraphSubject::Node(sink) && fault.cause == cause })
     );
 
     // A missing node is `NodeNotFound`, categorised as a missing reference.
@@ -2268,7 +2261,7 @@ fn core_graph_rejections_record_category_keys_not_core_display_text() {
     // Hand-written arm sentences still print verbatim.
     let cause = service
         .edit(GraphEdit::SetGateDuck {
-            node: gain,
+            node: sink,
             enabled: true,
         })
         .unwrap_err();
@@ -2277,15 +2270,16 @@ fn core_graph_rejections_record_category_keys_not_core_display_text() {
 
 #[test]
 fn connect_replacing_displaces_the_occupied_input_in_one_revision() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, gain, pan, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
+    let mid = splice_nodes(&mut service, &[NodeKind::Gain])[0];
     let snapshot = service.snapshot();
     let source_out = snapshot.graph.get_node(source).unwrap().outputs()[0].id();
-    let pan_in = snapshot.graph.get_node(pan).unwrap().inputs()[0].id();
+    let sink_in = snapshot.graph.get_node(sink).unwrap().inputs()[0].id();
     service
         .edit(GraphEdit::ConnectReplacing {
             source: source_out,
-            destination: pan_in,
+            destination: sink_in,
         })
         .unwrap();
     let snapshot = service.snapshot();
@@ -2296,16 +2290,16 @@ fn connect_replacing_displaces_the_occupied_input_in_one_revision() {
         .map(|edge| (edge.src(), edge.dst()))
         .collect();
     routes.sort();
-    assert_eq!(routes, vec![(source, gain), (source, pan), (pan, sink)]);
+    assert_eq!(routes, vec![(source, sink), (source, mid)]);
     // The displaced input kept exactly one incoming edge: the new one.
-    let feeding_pan: Vec<_> = snapshot
+    let feeding_sink: Vec<_> = snapshot
         .graph
         .edges()
         .iter()
-        .filter(|edge| edge.dst() == pan)
+        .filter(|edge| edge.dst() == sink)
         .collect();
-    assert_eq!(feeding_pan.len(), 1);
-    assert_eq!(feeding_pan[0].src(), source);
+    assert_eq!(feeding_sink.len(), 1);
+    assert_eq!(feeding_sink[0].src(), source);
     // One undo step covers the whole displacement.
     assert!(service.undo());
     let snapshot = service.snapshot();
@@ -2316,22 +2310,23 @@ fn connect_replacing_displaces_the_occupied_input_in_one_revision() {
         .map(|edge| (edge.src(), edge.dst()))
         .collect();
     routes.sort();
-    assert_eq!(routes, vec![(source, gain), (gain, pan), (pan, sink)]);
+    assert_eq!(routes, vec![(source, mid), (mid, sink)]);
 }
 #[test]
 fn failed_connect_replacing_leaves_the_displaced_edge_intact() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, gain, pan, _) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let mid = splice_nodes(&mut service, &[NodeKind::Gain, NodeKind::Pan]);
+    let (first, second) = (mid[0], mid[1]);
     let before = service.snapshot();
-    let pan_out = before.graph.get_node(pan).unwrap().outputs()[0].id();
-    let gain_in = before.graph.get_node(gain).unwrap().inputs()[0].id();
-    // Displacing gain's input from pan closes the pan -> gain -> pan cycle,
+    let second_out = before.graph.get_node(second).unwrap().outputs()[0].id();
+    let first_in = before.graph.get_node(first).unwrap().inputs()[0].id();
+    // Displacing first's input from second closes the second -> first -> second cycle,
     // so the connect half fails and the whole candidate rolls back.
     assert!(
         service
             .edit(GraphEdit::ConnectReplacing {
-                source: pan_out,
-                destination: gain_in,
+                source: second_out,
+                destination: first_in,
             })
             .is_err()
     );
@@ -2343,9 +2338,8 @@ fn failed_connect_replacing_leaves_the_displaced_edge_intact() {
         after
             .faults
             .iter()
-            .any(|fault| fault.subject == GraphSubject::Route(pan_out, gain_in))
+            .any(|fault| fault.subject == GraphSubject::Route(second_out, first_in))
     );
-    let _ = source;
 }
 
 fn routes(service: &ServiceGraph) -> Vec<(NodeId, NodeId)> {
@@ -2362,8 +2356,10 @@ fn routes(service: &ServiceGraph) -> Vec<(NodeId, NodeId)> {
 
 #[test]
 fn reconnect_moves_the_edge_and_displaces_the_targets_feeder_in_one_step() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, gain, pan, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
+    let mid = splice_nodes(&mut service, &[NodeKind::Gain, NodeKind::Pan]);
+    let (gain, pan) = (mid[0], mid[1]);
     let snapshot = service.snapshot();
     let moved = snapshot
         .graph
@@ -2400,8 +2396,10 @@ fn reconnect_moves_the_edge_and_displaces_the_targets_feeder_in_one_step() {
 
 #[test]
 fn reconnect_rolls_back_whole_when_the_move_would_cycle() {
-    let mut service = default_chain_with_gain_pan();
-    let (_, gain, pan, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (_, sink) = io_ids(&service);
+    let mid = splice_nodes(&mut service, &[NodeKind::Gain, NodeKind::Pan]);
+    let (gain, pan) = (mid[0], mid[1]);
     let before = service.snapshot();
     let moved = before
         .graph
@@ -2429,33 +2427,44 @@ fn reconnect_rolls_back_whole_when_the_move_would_cycle() {
 
 #[test]
 fn reconnect_onto_its_own_input_keeps_the_edge() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, gain, pan, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     let snapshot = service.snapshot();
     let moved = snapshot
         .graph
         .edges()
         .iter()
-        .find(|edge| edge.src() == source && edge.dst() == gain)
+        .find(|edge| edge.src() == source && edge.dst() == sink)
         .unwrap()
         .id();
-    let gain_in = snapshot.graph.get_node(gain).unwrap().inputs()[0].id();
+    let sink_in = snapshot.graph.get_node(sink).unwrap().inputs()[0].id();
     service
         .edit(GraphEdit::Reconnect {
             edge: moved,
-            destination: gain_in,
+            destination: sink_in,
         })
         .unwrap();
-    assert_eq!(
-        routes(&service),
-        vec![(source, gain), (gain, pan), (pan, sink)]
-    );
+    assert_eq!(routes(&service), vec![(source, sink)]);
 }
 
 #[test]
 fn bus_inputs_follow_connections_and_replacement_keeps_the_target_port() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, gain, pan, _) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, _) = io_ids(&service);
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Source,
+            channels: 2,
+        })
+        .unwrap();
+    let feeder_b = service.snapshot.graph.nodes().last().unwrap().id();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Source,
+            channels: 2,
+        })
+        .unwrap();
+    let feeder_c = service.snapshot.graph.nodes().last().unwrap().id();
     let output = |service: &ServiceGraph, node| {
         service.snapshot.graph.get_node(node).unwrap().outputs()[0].id()
     };
@@ -2495,14 +2504,14 @@ fn bus_inputs_follow_connections_and_replacement_keeps_the_target_port() {
 
     service
         .edit(GraphEdit::ConnectBusInput {
-            source: output(&service, gain),
+            source: output(&service, feeder_b),
             bus,
         })
         .unwrap();
     let second = inputs(&service)[1];
     service
         .edit(GraphEdit::ConnectReplacing {
-            source: output(&service, pan),
+            source: output(&service, feeder_c),
             destination: first,
         })
         .unwrap();
@@ -2514,7 +2523,7 @@ fn bus_inputs_follow_connections_and_replacement_keeps_the_target_port() {
         .iter()
         .find(|edge| edge.dst_port() == first)
         .unwrap();
-    assert_eq!(replaced.src(), pan);
+    assert_eq!(replaced.src(), feeder_c);
 
     let before = service.snapshot.graph.clone();
     service.edit(GraphEdit::Disconnect(replaced.id())).unwrap();
@@ -2522,7 +2531,7 @@ fn bus_inputs_follow_connections_and_replacement_keeps_the_target_port() {
     assert!(service.undo());
     assert_eq!(service.snapshot.graph, before);
     assert!(service.redo());
-    service.edit(GraphEdit::RemoveNode(gain)).unwrap();
+    service.edit(GraphEdit::RemoveNode(feeder_b)).unwrap();
     assert!(
         inputs(&service).is_empty(),
         "deleting the feeder also releases its Bus input"
@@ -2531,8 +2540,15 @@ fn bus_inputs_follow_connections_and_replacement_keeps_the_target_port() {
 
 #[test]
 fn bus_reroute_releases_only_the_old_socket_and_rolls_back_on_failure() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, gain, _, _) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, _) = io_ids(&service);
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Source,
+            channels: 2,
+        })
+        .unwrap();
+    let second_source = service.snapshot.graph.nodes().last().unwrap().id();
     let output = |service: &ServiceGraph, node| {
         service.snapshot.graph.get_node(node).unwrap().outputs()[0].id()
     };
@@ -2547,7 +2563,7 @@ fn bus_reroute_releases_only_the_old_socket_and_rolls_back_on_failure() {
     };
     let bus = add_bus(2);
     let mono_bus = add_bus(1);
-    for node in [source, gain] {
+    for node in [source, second_source] {
         service
             .edit(GraphEdit::ConnectBusInput {
                 source: output(&service, node),
@@ -2620,15 +2636,15 @@ fn bus_reroute_releases_only_the_old_socket_and_rolls_back_on_failure() {
 
 #[test]
 fn node_tint_edits_roundtrip_documents_and_reject_unknown_indices() {
-    let mut service = default_chain_with_gain_pan();
-    let (_, gain, _, _) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, _) = io_ids(&service);
     service
         .edit(GraphEdit::SetNodeTint {
-            node: gain,
+            node: source,
             tint: Some(3),
         })
         .unwrap();
-    assert_eq!(service.snapshot().node(gain).unwrap().tint, Some(3));
+    assert_eq!(service.snapshot().node(source).unwrap().tint, Some(3));
     // Presentation-only: no preparing state, and it never counts as
     // structural.
     assert!(service.snapshot().preparing_nodes.is_empty());
@@ -2637,7 +2653,7 @@ fn node_tint_edits_roundtrip_documents_and_reject_unknown_indices() {
     assert!(
         service
             .edit(GraphEdit::SetNodeTint {
-                node: gain,
+                node: source,
                 tint: Some(super::NODE_TINT_COUNT),
             })
             .is_err()
@@ -2647,17 +2663,17 @@ fn node_tint_edits_roundtrip_documents_and_reject_unknown_indices() {
     // one undo step returns to the pre-tint state.
     service
         .edit(GraphEdit::SetNodeTint {
-            node: gain,
+            node: source,
             tint: None,
         })
         .unwrap();
-    assert_eq!(service.snapshot().node(gain).unwrap().tint, None);
+    assert_eq!(service.snapshot().node(source).unwrap().tint, None);
     assert!(service.undo());
-    assert_eq!(service.snapshot().node(gain).unwrap().tint, None);
+    assert_eq!(service.snapshot().node(source).unwrap().tint, None);
     // The tint persists through the project document.
     service
         .edit(GraphEdit::SetNodeTint {
-            node: gain,
+            node: source,
             tint: Some(5),
         })
         .unwrap();
@@ -2667,19 +2683,22 @@ fn node_tint_edits_roundtrip_documents_and_reject_unknown_indices() {
     let persisted = document
         .nodes
         .iter()
-        .find(|node| node.kind == moiren_project::GraphNodeKind::Gain)
+        .find(|node| node.kind == moiren_project::GraphNodeKind::Source)
         .unwrap();
     assert_eq!(persisted.tint, Some(5));
 }
 #[test]
 fn structural_edits_track_preparing_nodes_until_activation() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, gain, _, _) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     // Value edits never prepare anything.
     service
-        .edit(GraphEdit::SetGain {
-            node: gain,
-            gain: 0.5,
+        .edit(GraphEdit::SetMixer {
+            node: sink,
+            state: MixerState {
+                gain: 0.5,
+                ..Default::default()
+            },
         })
         .unwrap();
     assert!(service.snapshot().preparing_nodes.is_empty());
@@ -2725,7 +2744,6 @@ fn structural_edits_track_preparing_nodes_until_activation() {
         "undo of the connect re-prepares both endpoints"
     );
     assert!(snapshot.graph.get_node(eq).is_ok());
-    let _ = gain;
 }
 
 #[test]
@@ -2753,8 +2771,9 @@ fn candidate_edit_does_not_claim_native_application_and_stale_start_cannot_confi
 }
 #[test]
 fn edited_gain_pan_and_edge_send_reach_real_compiled_audio() {
-    let mut service = default_chain_with_gain_pan();
-    let (_, gain, pan, _) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let mid = splice_nodes(&mut service, &[NodeKind::Gain, NodeKind::Pan]);
+    let (gain, pan) = (mid[0], mid[1]);
     service
         .edit(GraphEdit::SetGain {
             node: gain,
@@ -2784,10 +2803,17 @@ fn edited_gain_pan_and_edge_send_reach_real_compiled_audio() {
 }
 #[test]
 fn deleting_processors_and_reconnecting_a_direct_route_changes_audio() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, gain, pan, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
+    let gain = splice_nodes(&mut service, &[NodeKind::Gain])[0];
+    service
+        .edit(GraphEdit::SetGain {
+            node: gain,
+            gain: 0.0,
+        })
+        .unwrap();
+    assert_eq!(render(&service), vec![0.0; 16]);
     service.edit(GraphEdit::RemoveNode(gain)).unwrap();
-    service.edit(GraphEdit::RemoveNode(pan)).unwrap();
     let graph = &service.snapshot.graph;
     let source = graph.get_node(source).unwrap().outputs()[0].id();
     let destination = graph.get_node(sink).unwrap().inputs()[0].id();
@@ -2810,8 +2836,10 @@ fn deleting_processors_and_reconnecting_a_direct_route_changes_audio() {
 /// entire batch back.
 #[test]
 fn remove_nodes_is_one_atomic_edit_and_one_undo_step() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, gain, pan, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
+    let mid = splice_nodes(&mut service, &[NodeKind::Gain, NodeKind::Pan]);
+    let (gain, pan) = (mid[0], mid[1]);
     service
         .edit(GraphEdit::AddNode {
             kind: NodeKind::Bus,
@@ -2895,8 +2923,9 @@ fn remove_nodes_is_one_atomic_edit_and_one_undo_step() {
 
 #[test]
 fn bus_input_and_additional_gain_nodes_are_compiled_with_individual_values() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, gain, pan, sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
+    let gain = splice_nodes(&mut service, &[NodeKind::Gain])[0];
     service
         .edit(GraphEdit::SetGain {
             node: gain,
@@ -2936,7 +2965,7 @@ fn bus_input_and_additional_gain_nodes_are_compiled_with_individual_values() {
     service.edit(GraphEdit::Disconnect(old_output)).unwrap();
     for (src, dst, input_index) in [
         (source, extra_gain, 0),
-        (pan, bus, 0),
+        (gain, bus, 0),
         (extra_gain, bus, 1),
         (bus, sink, 0),
     ] {
@@ -2968,14 +2997,9 @@ fn extra_source_prepares_from_the_primary_pair_without_mutating_active_state() {
 
 #[test]
 fn mono_and_swap_candidate_values_are_compiled_and_reject_other_node_kinds() {
-    let mut service = default_chain_with_gain_pan();
-    let (_, gain, pan, _) = ids(&service);
-    service
-        .edit(GraphEdit::SetGain {
-            node: gain,
-            gain: 1.0,
-        })
-        .unwrap();
+    let mut service = ServiceGraph::default();
+    let (source, _) = io_ids(&service);
+    let pan = splice_nodes(&mut service, &[NodeKind::Pan])[0];
     service
         .edit(GraphEdit::SetPan {
             node: pan,
@@ -3000,7 +3024,7 @@ fn mono_and_swap_candidate_values_are_compiled_and_reject_other_node_kinds() {
     assert!(
         service
             .edit(GraphEdit::SetMono {
-                node: gain,
+                node: source,
                 mono: true
             })
             .is_err()
@@ -3048,19 +3072,15 @@ fn rejected_edits_record_located_faults_that_clear_on_success() {
 
 #[test]
 fn undo_journal_restores_content_with_monotonic_revisions() {
-    let mut service = default_chain_with_gain_pan();
-    let gain = service
-        .snapshot()
-        .graph
-        .nodes()
-        .iter()
-        .find(|node| node.kind() == NodeKind::Gain)
-        .unwrap()
-        .id();
+    let mut service = ServiceGraph::default();
+    let (_, sink) = io_ids(&service);
     service
-        .edit(GraphEdit::SetGain {
-            node: gain,
-            gain: 0.5,
+        .edit(GraphEdit::SetMixer {
+            node: sink,
+            state: MixerState {
+                gain: 0.5,
+                ..Default::default()
+            },
         })
         .unwrap();
     service
@@ -3086,17 +3106,18 @@ fn undo_journal_restores_content_with_monotonic_revisions() {
 
     assert!(service.undo());
     assert_eq!(
-        service.snapshot().node(gain).unwrap().gain,
-        default_chain_with_gain_pan()
+        service.snapshot().node(sink).unwrap().mixer.gain,
+        ServiceGraph::default()
             .snapshot()
-            .node(gain)
+            .node(sink)
             .unwrap()
+            .mixer
             .gain,
     );
     assert!(!service.snapshot().can_undo);
     assert!(service.redo());
     assert_eq!(
-        service.snapshot().node(gain).unwrap().gain,
+        service.snapshot().node(sink).unwrap().mixer.gain,
         0.5,
         "redo replays the first undone edit"
     );
@@ -3106,71 +3127,69 @@ fn undo_journal_restores_content_with_monotonic_revisions() {
     assert!(!service.snapshot().can_redo);
     // A fresh edit invalidates the redo history.
     service
-        .edit(GraphEdit::SetGain {
-            node: gain,
-            gain: 0.75,
+        .edit(GraphEdit::SetMixer {
+            node: sink,
+            state: MixerState {
+                gain: 0.75,
+                ..Default::default()
+            },
         })
         .unwrap();
     assert!(!service.snapshot().can_redo);
     assert!(service.undo());
-    assert_eq!(service.snapshot().node(gain).unwrap().gain, 0.5);
+    assert_eq!(service.snapshot().node(sink).unwrap().mixer.gain, 0.5);
 }
 
 #[test]
 fn undo_journal_coalesces_rapid_same_target_edits() {
-    let mut service = default_chain_with_gain_pan();
-    let gain = service
-        .snapshot()
-        .graph
-        .nodes()
-        .iter()
-        .find(|node| node.kind() == NodeKind::Gain)
-        .unwrap()
-        .id();
+    let mut service = ServiceGraph::default();
+    let (source, sink) = io_ids(&service);
     // A drag emits a burst of same-target edits within the window.
     for gain_value in [0.9, 0.8, 0.7, 0.6] {
         service
-            .edit(GraphEdit::SetGain {
-                node: gain,
-                gain: gain_value,
+            .edit(GraphEdit::SetMixer {
+                node: sink,
+                state: MixerState {
+                    gain: gain_value,
+                    ..Default::default()
+                },
             })
             .unwrap();
     }
     assert!(service.undo());
     assert_eq!(
-        service.snapshot().node(gain).unwrap().gain,
-        default_chain_with_gain_pan()
+        service.snapshot().node(sink).unwrap().mixer.gain,
+        ServiceGraph::default()
             .snapshot()
-            .node(gain)
+            .node(sink)
             .unwrap()
+            .mixer
             .gain,
         "the whole burst collapses into one undo step"
     );
     assert!(!service.snapshot().can_undo, "only one entry was recorded");
 
     // Distinct targets never coalesce with each other.
-    let pan = service
-        .snapshot()
-        .graph
-        .nodes()
-        .iter()
-        .find(|node| node.kind() == NodeKind::Pan)
-        .unwrap()
-        .id();
     service
-        .edit(GraphEdit::SetGain {
-            node: gain,
-            gain: 0.5,
+        .edit(GraphEdit::SetMixer {
+            node: sink,
+            state: MixerState {
+                gain: 0.5,
+                ..Default::default()
+            },
         })
         .unwrap();
     service
-        .edit(GraphEdit::SetPan {
-            node: pan,
-            pan: -0.5,
+        .edit(GraphEdit::SetMixer {
+            node: source,
+            state: MixerState {
+                balance: -0.5,
+                ..Default::default()
+            },
         })
         .unwrap();
     assert!(service.undo());
-    assert_eq!(service.snapshot().node(pan).unwrap().pan, 0.);
+    assert_eq!(service.snapshot().node(source).unwrap().mixer.balance, 0.);
     assert!(service.snapshot().can_undo);
 }
 
@@ -3235,7 +3254,13 @@ fn undo_clears_faults_like_a_successful_edit() {
 
 #[test]
 fn fault_projection_points_at_nodes_and_route_endpoints() {
-    let mut service = default_chain_with_gain_pan();
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Bus,
+            channels: 2,
+        })
+        .unwrap();
     let snapshot = service.snapshot();
     let source = snapshot
         .graph
@@ -3243,11 +3268,11 @@ fn fault_projection_points_at_nodes_and_route_endpoints() {
         .iter()
         .find(|n| n.kind() == NodeKind::Source)
         .unwrap();
-    let gain = snapshot
+    let bus = snapshot
         .graph
         .nodes()
         .iter()
-        .find(|n| n.kind() == NodeKind::Gain)
+        .find(|n| n.kind() == NodeKind::Bus)
         .unwrap();
     let sink = snapshot
         .graph
@@ -3260,15 +3285,15 @@ fn fault_projection_points_at_nodes_and_route_endpoints() {
 
     // A node subject lands on exactly that node.
     service.record_fault(GraphFault {
-        subject: GraphSubject::Node(gain.id()),
+        subject: GraphSubject::Node(bus.id()),
         cause: "The channel's channel count disagrees with its wiring".into(),
         hint: None,
     });
     let snapshot = service.snapshot();
-    assert!(snapshot.node_faulted(gain.id()));
+    assert!(snapshot.node_faulted(bus.id()));
     assert!(!snapshot.node_faulted(source.id()));
     assert!(!snapshot.node_faulted(sink.id()));
-    assert_eq!(snapshot.faults_for_node(gain.id()).len(), 1);
+    assert_eq!(snapshot.faults_for_node(bus.id()).len(), 1);
 
     // A route subject lands on both endpoint nodes.
     service.record_fault(GraphFault {
@@ -3285,7 +3310,7 @@ fn fault_projection_points_at_nodes_and_route_endpoints() {
         assert_eq!(snapshot.faults_for_node(id).len(), 1);
     }
     // The previously faulted node keeps its own fault; routes don't leak.
-    assert_eq!(snapshot.faults_for_node(gain.id()).len(), 1);
+    assert_eq!(snapshot.faults_for_node(bus.id()).len(), 1);
 
     // A graph-wide subject lands on no node (it surfaces on the status bar);
     // checked on a fresh service so earlier node/route faults don't count.
@@ -3306,9 +3331,12 @@ fn fault_projection_points_at_nodes_and_route_endpoints() {
 
     // A successful edit clears the whole group, projection included.
     service
-        .edit(GraphEdit::SetGain {
-            node: gain.id(),
-            gain: 0.5,
+        .edit(GraphEdit::SetMixer {
+            node: bus.id(),
+            state: MixerState {
+                gain: 0.5,
+                ..Default::default()
+            },
         })
         .unwrap();
     let snapshot = service.snapshot();
@@ -3474,15 +3502,8 @@ fn clock_master_and_managed_session_spec_skip_unbound_sinks_and_sources() {
 /// poll paths can read one field without paying the snapshot deep copy.
 #[test]
 fn revision_accessors_mirror_the_snapshot_fields() {
-    let mut service = default_chain_with_gain_pan();
-    let gain = service
-        .snapshot()
-        .graph
-        .nodes()
-        .iter()
-        .find(|node| node.kind() == NodeKind::Gain)
-        .map(|node| node.id())
-        .unwrap();
+    let mut service = ServiceGraph::default();
+    let (_, sink) = io_ids(&service);
     assert_eq!(
         service.candidate_revision(),
         service.snapshot().candidate_revision
@@ -3497,9 +3518,12 @@ fn revision_accessors_mirror_the_snapshot_fields() {
     );
 
     service
-        .edit(GraphEdit::SetGain {
-            node: gain,
-            gain: 2.0,
+        .edit(GraphEdit::SetMixer {
+            node: sink,
+            state: MixerState {
+                gain: 2.0,
+                ..Default::default()
+            },
         })
         .unwrap();
     assert_eq!(
@@ -3532,19 +3556,15 @@ fn revision_accessors_mirror_the_snapshot_fields() {
 /// exists, and a settled session re-reports the same revision.
 #[test]
 fn settled_lifecycle_projections_do_not_advance_the_state_epoch() {
-    let mut service = default_chain_with_gain_pan();
-    let gain = service
-        .snapshot()
-        .graph
-        .nodes()
-        .iter()
-        .find(|node| node.kind() == NodeKind::Gain)
-        .map(|node| node.id())
-        .unwrap();
+    let mut service = ServiceGraph::default();
+    let (_, sink) = io_ids(&service);
     service
-        .edit(GraphEdit::SetGain {
-            node: gain,
-            gain: 0.5,
+        .edit(GraphEdit::SetMixer {
+            node: sink,
+            state: MixerState {
+                gain: 0.5,
+                ..Default::default()
+            },
         })
         .unwrap();
     let revision = service.candidate_revision();
@@ -3630,21 +3650,14 @@ fn plugin_library_fixture() -> (PluginLibrary, String) {
 
 #[test]
 fn plugin_assignment_edits_are_kind_checked_and_clearable() {
-    let mut service = default_chain_with_gain_pan();
+    let mut service = ServiceGraph::default();
     service
         .edit(GraphEdit::AddNode {
             kind: NodeKind::Plugin,
             channels: 2,
         })
         .unwrap();
-    let gain = service
-        .snapshot()
-        .graph
-        .nodes()
-        .iter()
-        .find(|node| node.kind() == NodeKind::Gain)
-        .unwrap()
-        .id();
+    let (gain, _) = io_ids(&service);
     let plugin = service
         .snapshot()
         .graph
@@ -3785,8 +3798,8 @@ fn checkpoint_plugin_state_preserves_instance_identity_and_candidate_revision() 
     use std::sync::Arc;
 
     let (library, key) = plugin_library_fixture();
-    let mut service = default_chain_with_gain_pan();
-    let (.., sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (_, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
@@ -3893,8 +3906,8 @@ fn checkpoint_plugin_state_preserves_instance_identity_and_candidate_revision() 
 fn plugin_preparation_lowers_assignments_or_mutes_only_the_faulted_node() {
     use crate::service::{AudioLatencyProfile, AudioSettings};
     use moiren_engine::host::NodeConfig;
-    let mut service = default_chain_with_gain_pan();
-    let (.., sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (_, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
@@ -4026,8 +4039,8 @@ fn plugin_preparation_lowers_assignments_or_mutes_only_the_faulted_node() {
 fn plugin_preset_program_selection_round_trips_through_undo() {
     use crate::service::{AudioLatencyProfile, AudioSettings};
     use moiren_engine::host::NodeConfig;
-    let mut service = default_chain_with_gain_pan();
-    let (.., sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (_, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
@@ -4132,8 +4145,8 @@ fn plugin_preset_program_selection_round_trips_through_undo() {
 fn plugin_preset_program_outside_the_scanned_list_stays_valid_project_data() {
     use crate::service::{AudioLatencyProfile, AudioSettings};
     use moiren_engine::host::NodeConfig;
-    let mut service = default_chain_with_gain_pan();
-    let (.., sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (_, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
@@ -4479,8 +4492,8 @@ fn plugin_bind_syncs_sidechain_ports_from_the_descriptor() {
 /// different from the new nominal is not a reason to drop the wire.
 #[test]
 fn plugin_rebind_with_matching_sidechain_count_keeps_wiring_and_port_ids() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, ..) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, _) = io_ids(&service);
     let plugin = fresh_plugin_node(&mut service);
     let (library, keys) = sidechain_plugin_library_fixture(&[&[1], &[4]]);
     service.set_plugin_library(std::sync::Arc::new(library));
@@ -4537,8 +4550,8 @@ fn plugin_rebind_with_matching_sidechain_count_keeps_wiring_and_port_ids() {
 /// assignment, the sidechain port and the wire together.
 #[test]
 fn plugin_rebind_without_sidechains_drops_the_wire_and_undo_restores_it() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, ..) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, _) = io_ids(&service);
     let plugin = fresh_plugin_node(&mut service);
     let (library, keys) = sidechain_plugin_library_fixture(&[&[1], &[]]);
     service.set_plugin_library(std::sync::Arc::new(library));
@@ -4602,8 +4615,8 @@ fn plugin_rebind_without_sidechains_drops_the_wire_and_undo_restores_it() {
 /// exactly the wires landing past it.
 #[test]
 fn plugin_rebind_with_fewer_sidechains_keeps_the_surviving_prefix() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, ..) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, _) = io_ids(&service);
     let plugin = fresh_plugin_node(&mut service);
     let (library, keys) = sidechain_plugin_library_fixture(&[&[1, 2, 4], &[8]]);
     service.set_plugin_library(std::sync::Arc::new(library));
@@ -4662,8 +4675,8 @@ fn plugin_rebind_with_fewer_sidechains_keeps_the_surviving_prefix() {
 /// other disconnect.
 #[test]
 fn plugin_bind_port_drop_marks_the_upstream_node_preparing() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, ..) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, _) = io_ids(&service);
     let plugin = fresh_plugin_node(&mut service);
     let (library, keys) = sidechain_plugin_library_fixture(&[&[1], &[]]);
     service.set_plugin_library(std::sync::Arc::new(library));
@@ -4699,8 +4712,8 @@ fn plugin_bind_port_drop_marks_the_upstream_node_preparing() {
 /// `PLUGIN_*` preparation faults.
 #[test]
 fn plugin_bind_without_a_resolvable_descriptor_skips_the_port_sync() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, ..) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, _) = io_ids(&service);
     let plugin = fresh_plugin_node(&mut service);
     let (library, keys) = sidechain_plugin_library_fixture(&[&[1]]);
     service.set_plugin_library(std::sync::Arc::new(library));
@@ -4756,8 +4769,8 @@ fn plugin_bind_without_a_resolvable_descriptor_skips_the_port_sync() {
 /// assignment, its sidechain port and its wire.
 #[test]
 fn rapid_plugin_rebinds_sync_ports_inside_one_merged_undo_step() {
-    let mut service = default_chain_with_gain_pan();
-    let (source, ..) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (source, _) = io_ids(&service);
     let plugin = fresh_plugin_node(&mut service);
     let (library, keys) = sidechain_plugin_library_fixture(&[&[1], &[], &[2]]);
     service.set_plugin_library(std::sync::Arc::new(library));
@@ -4973,8 +4986,8 @@ fn preparation_faults_a_node_with_more_sidechain_inputs_than_declared() {
     use crate::service::fault_causes;
     use crate::service::{AudioLatencyProfile, AudioSettings};
     use moiren_engine::host::NodeConfig;
-    let mut service = default_chain_with_gain_pan();
-    let (.., sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (_, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
@@ -5035,8 +5048,8 @@ fn preparation_faults_a_node_with_more_sidechain_inputs_than_declared() {
 fn preparation_allows_nodes_with_no_more_sidechain_inputs_than_declared() {
     use crate::service::{AudioLatencyProfile, AudioSettings};
     use moiren_engine::host::NodeConfig;
-    let mut service = default_chain_with_gain_pan();
-    let (.., sink) = ids(&service);
+    let mut service = ServiceGraph::default();
+    let (_, sink) = io_ids(&service);
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
@@ -5168,7 +5181,7 @@ fn non_media_nodes_carry_no_playlist_state() {
 /// verbatim from the media validator.
 #[test]
 fn media_state_validation_is_kind_matched_and_domain_checked() {
-    let mut service = default_chain_with_gain_pan();
+    let mut service = ServiceGraph::default();
     service
         .edit(GraphEdit::AddNode {
             kind: NodeKind::MediaPlaylist,
@@ -5188,25 +5201,19 @@ fn media_state_validation_is_kind_matched_and_domain_checked() {
     let state = snapshot.node(media_id).unwrap().clone();
     validate_node_state(&state, topology.kind(), input_channels, topology.channels()).unwrap();
 
-    let gain_id = snapshot
-        .graph
-        .nodes()
-        .iter()
-        .find(|node| node.kind() == NodeKind::Gain)
-        .unwrap()
-        .id();
-    let gain_topology = snapshot.graph.get_node(gain_id).unwrap();
-    let mut misplaced = snapshot.node(gain_id).unwrap().clone();
+    let (non_media_id, _) = io_ids(&service);
+    let non_media_topology = snapshot.graph.get_node(non_media_id).unwrap();
+    let mut misplaced = snapshot.node(non_media_id).unwrap().clone();
     misplaced.media = Some(MediaState::empty());
     assert_eq!(
         validate_node_state(
             &misplaced,
-            gain_topology.kind(),
-            gain_topology
+            non_media_topology.kind(),
+            non_media_topology
                 .inputs()
                 .first()
                 .map_or(0, |port| port.channels()),
-            gain_topology.channels(),
+            non_media_topology.channels(),
         )
         .unwrap_err(),
         "Only Media Playlist nodes can carry a playlist"

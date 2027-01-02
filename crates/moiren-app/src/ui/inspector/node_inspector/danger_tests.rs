@@ -14,7 +14,9 @@ use crate::ui::inspector::{
 };
 use crate::ui::pages::{Page, WorkspaceView};
 use crate::ui::shell::StudioShell;
-use crate::ui::shell::test_harness::{finish_service, settle_panels, wait_until};
+use crate::ui::shell::test_harness::{
+    add_node_of_kind, finish_service, settle_panels, test_shell, wait_until,
+};
 
 /// The shared two-step boundaries are pure and time-parametered (the media
 /// clear tests' shape): the dead zone swallows a press until exactly its
@@ -149,8 +151,9 @@ fn age_question(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
 /// disconnect uses, so the two destructive edits behave alike.
 #[gpui_kit::test]
 fn delete_asks_in_place_before_it_removes_the_node(cx: &mut TestAppContext) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
+    add_node_of_kind(&view, cx, moiren_core::graph::NodeKind::Gain, 2);
     let node = inspect_node(&view, cx, moiren_core::graph::NodeKind::Gain);
     // The locale is process-global and parallel tests switch it, so pin the
     // face by identity: the resting label and the armed question differ.
@@ -196,8 +199,9 @@ fn delete_asks_in_place_before_it_removes_the_node(cx: &mut TestAppContext) {
 /// starts from a plain question instead of confirming the old one.
 #[gpui_kit::test]
 fn switching_nodes_retires_the_delete_question(cx: &mut TestAppContext) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
+    add_node_of_kind(&view, cx, moiren_core::graph::NodeKind::Gain, 2);
     let gain = inspect_node(&view, cx, moiren_core::graph::NodeKind::Gain);
     cx.update(|window, cx| window.click("remove-node", cx));
     frame(cx);

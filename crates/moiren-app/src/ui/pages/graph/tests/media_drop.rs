@@ -15,8 +15,8 @@ use std::path::PathBuf;
 
 use super::media_harness::{add_tracks, media_card, media_layout, place_at};
 
-/// The fixed chain's Gain card, parked at an explicit spot for the drops
-/// that must dispatch nothing.
+/// An added Gain card, parked at an explicit spot for the drops that must
+/// dispatch nothing.
 fn gain_card(
     cx: &mut gpui_kit::TestAppContext,
 ) -> (
@@ -25,7 +25,7 @@ fn gain_card(
     ServiceRuntime,
     moiren_core::graph::NodeId,
 ) {
-    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
+    let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
@@ -33,21 +33,7 @@ fn gain_card(
         cx.notify();
     });
     settle_panels(cx);
-    let node = wait_for(Duration::from_secs(3), || {
-        view.update(cx, |shell, cx| {
-            shell.state.update(cx, |state, _| state.poll());
-            shell
-                .state
-                .read(cx)
-                .snapshot
-                .graph
-                .graph
-                .nodes()
-                .iter()
-                .find(|node| node.kind() == NodeKind::Gain)
-                .map(|node| node.id())
-        })
-    });
+    let node = add_node(&view, cx, NodeKind::Gain);
     place_at(&view, cx, node, 700., 400.);
     (view, cx, runtime, node)
 }

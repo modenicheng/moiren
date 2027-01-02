@@ -1239,14 +1239,10 @@ fn mixer_strip_drag_occludes_underlying_meters_and_tracks_dragged_meter(cx: &mut
         cx.notify();
     });
     cx.update(|window, cx| window.render_frame(cx));
+    let dragged = add_node(&view, cx, NodeKind::Gain, 2);
     settle_panels(cx);
 
-    let (under, dragged) = view.read_with(cx, |shell, _| {
-        (
-            shell.mixer.presentation.order[0],
-            shell.mixer.presentation.order[1],
-        )
-    });
+    let under = view.read_with(cx, |shell, _| shell.mixer.presentation.order[0]);
     let origin = cx.update(|window, _| {
         window
             .find(SharedString::from(format!("strip-header-{dragged:?}")))
