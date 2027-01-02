@@ -387,6 +387,146 @@ fn library_scrollbar_overlay_matches_scroll_viewport_bounds(cx: &mut TestAppCont
     finish_service(runtime);
 }
 
+fn many_plugins_library(count: usize) -> crate::service::PluginLibrary {
+    use moiren_plugins::{
+        sandbox::{SandboxDescriptor, SandboxReport},
+        spec::{PluginBusLayout, PluginDescriptor, PluginFormat},
+    };
+    let descriptors: Vec<_> = (0..count)
+        .map(|index| SandboxDescriptor {
+            descriptor: PluginDescriptor {
+                format: PluginFormat::Vst3,
+                path: "fixtures/picker.vst3".into(),
+                id: format!("org.moiren.scrollbar-{index:03}"),
+                name: format!("Plugin {index:03}"),
+                vendor: "Moiren".into(),
+                version: "1".into(),
+                input_channels: 2,
+                output_channels: 2,
+                is_synth: false,
+                has_editor: index % 2 == 0,
+                categories: Vec::new(),
+                buses: PluginBusLayout::default(),
+            },
+            parameters: Vec::new(),
+            latency_frames: 0,
+            presets: Vec::new(),
+        })
+        .collect();
+    crate::service::PluginLibrary::from_sandbox_report(SandboxReport {
+        descriptors,
+        failures: Vec::new(),
+    })
+}
+
+#[gpui_kit::test]
+fn plugin_library_scrollbar_overlay_matches_scroll_viewport_bounds(cx: &mut TestAppContext) {
+    use crate::ui::shell::sidebar::LibraryTab;
+    use crate::ui::shell::test_harness::test_shell_with;
+    use gpui_kit::px;
+
+    let mut context = crate::service::ServiceContext::default();
+    context.replace_plugins(many_plugins_library(100));
+    let (view, cx, runtime) = test_shell_with(cx, context);
+    open_graph_page(cx);
+    cx.update(|window, _| window.resize(size(px(1440.), px(640.))));
+    view.update(cx, |shell, cx| {
+        shell.chrome.sidebar_open = true;
+        shell.library.tab = LibraryTab::Plugins;
+        cx.notify();
+    });
+    settle_spring(cx);
+    cx.update(|window, _| {
+        let panel = window.find("session-io-panel").bounds();
+        let tabs = window.find("library-tabs").bounds();
+        let search = window.find("plugin-search").bounds();
+        let scroll = window.find("plugin-library-scroll").bounds();
+        let bar = window.find("scrollbar-plugin-browser").bounds();
+        assert!(
+            (bar.top() - scroll.top()).abs() <= px(1.)
+                && (bar.bottom() - scroll.bottom()).abs() <= px(1.)
+                && (bar.size.height - scroll.size.height).abs() <= px(1.),
+            "plugin overlay scrollbar {bar:?} must match scroll viewport {scroll:?}"
+        );
+        assert!(
+            bar.top() >= tabs.bottom() && bar.top() >= search.bottom(),
+            "plugin overlay scrollbar {bar:?} must stay below tabs {tabs:?} and search {search:?}"
+        );
+        assert!(
+            bar.size.height < panel.size.height,
+            "plugin overlay scrollbar {bar:?} must be shorter than full panel {panel:?}"
+        );
+    });
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn plugin_library_popovers_open_and_dismiss_without_rebuilding_cached_list(
+    cx: &mut TestAppContext,
+) {
+    use crate::ui::shell::sidebar::LibraryTab;
+    use crate::ui::shell::test_harness::test_shell_with;
+
+    let mut context = crate::service::ServiceContext::default();
+    context.replace_plugins(many_plugins_library(12));
+    let (view, cx, runtime) = test_shell_with(cx, context);
+    open_graph_page(cx);
+    view.update(cx, |shell, cx| {
+        shell.chrome.sidebar_open = true;
+        shell.library.tab = LibraryTab::Plugins;
+        cx.notify();
+    });
+    settle_spring(cx);
+    burn_in(&view, |cx| library_rebuilds(&view, cx), cx);
+    let before = library_rebuilds(&view, cx);
+    let anchor = gpui_kit::Bounds::new(
+        gpui_kit::point(gpui_kit::px(16.), gpui_kit::px(80.)),
+        size(gpui_kit::px(28.), gpui_kit::px(28.)),
+    );
+
+    view.update(cx, |shell, cx| {
+        shell.library.popover = Some(crate::ui::shell::sidebar::LibraryPopover::Filter { anchor });
+        cx.notify();
+    });
+    cached_frame(cx);
+    assert!(cx.update(|window, _| window.find("plugin-filter-popover").visible()));
+    assert_eq!(
+        library_rebuilds(&view, cx),
+        before,
+        "opening the filter popover must not rebuild the cached plugin list"
+    );
+
+    view.update(cx, |shell, cx| {
+        shell.library.popover = None;
+        cx.notify();
+    });
+    cached_frame(cx);
+    assert!(cx.update(|window, _| window.try_find("plugin-filter-popover").is_none()));
+    assert_eq!(library_rebuilds(&view, cx), before);
+
+    view.update(cx, |shell, cx| {
+        shell.library.popover = Some(crate::ui::shell::sidebar::LibraryPopover::More { anchor });
+        cx.notify();
+    });
+    cached_frame(cx);
+    assert!(cx.update(|window, _| window.find("plugin-more-menu").visible()));
+    assert_eq!(
+        library_rebuilds(&view, cx),
+        before,
+        "opening the more menu must not rebuild the cached plugin list"
+    );
+
+    view.update(cx, |shell, cx| {
+        shell.library.popover = None;
+        cx.notify();
+    });
+    cached_frame(cx);
+    assert!(cx.update(|window, _| window.try_find("plugin-more-menu").is_none()));
+    assert_eq!(library_rebuilds(&view, cx), before);
+
+    finish_service(runtime);
+}
+
 /// The rail is a sibling of `GraphPanel` (never nested inside it), so it
 /// rides strictly on `LibraryRailKey` (`pending_spawn`, `compact`,
 /// `rail_scroll`): key-neutral notifications and graph publishes that move no

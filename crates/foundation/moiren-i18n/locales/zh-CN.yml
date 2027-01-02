@@ -2622,6 +2622,18 @@ _version: 2
 "Flat":
   en: Flat
   zh-CN: 全部列表
+"Filter plugins":
+  en: Filter plugins
+  zh-CN: 筛选插件
+"Plugin options":
+  en: Plugin options
+  zh-CN: 插件选项
+"Format":
+  en: Format
+  zh-CN: 格式
+"Group by":
+  en: Group by
+  zh-CN: 分组方式
 "No native editor":
   en: No native editor
   zh-CN: 插件无原生界面

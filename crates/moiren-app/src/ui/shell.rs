@@ -577,6 +577,7 @@ impl Render for StudioShell {
             .key_context(SHELL_KEY_CONTEXT)
             .when(
                 self.inline_editor_open(cx)
+                    || self.library.popover.is_some()
                     || self.settings.menu.is_some()
                     || self.inspector.read(cx).dials.eq_expanded.is_some()
                     || (matches!(
@@ -593,6 +594,11 @@ impl Render for StudioShell {
                             // closing a value menu, restoring EQ, or clearing
                             // canvas selection.
                             if shell.cancel_open_entries(cx) {
+                                cx.notify();
+                                cx.stop_propagation();
+                                return;
+                            }
+                            if shell.library.popover.take().is_some() {
                                 cx.notify();
                                 cx.stop_propagation();
                                 return;
@@ -688,6 +694,9 @@ impl Render for StudioShell {
             })
             .when(self.chrome.project_menu, |v| {
                 v.child(project::menu(self, cx))
+            })
+            .when(self.library.popover.is_some(), |v| {
+                v.child(graph::library_popover_overlay(self, window, cx))
             })
             .when(self.graph_view.context_menu.is_some(), |v| {
                 v.child(graph::context_menu_overlay(self, window, cx))
@@ -845,6 +854,7 @@ impl StudioShell {
     pub(crate) fn dismiss_overlays(&mut self, cx: &mut Context<Self>) {
         self.chrome.project_menu = false;
         self.chrome.fault_popover = None;
+        self.library.popover = None;
         self.graph_view.context_menu = None;
         self.graph_view.binding_menu = None;
         self.graph_view.playlist_menu = None;

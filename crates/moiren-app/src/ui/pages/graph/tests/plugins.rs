@@ -38,8 +38,12 @@ fn plugin_browser_distinguishes_empty_scanning_and_unmatched_results(
     open_plugin_browser(&view, cx);
     cx.update(|window, _| {
         assert!(window.find("plugin-picker-empty").visible());
-        assert!(window.find("plugin-scan-now").visible());
-        assert!(window.find("plugin-manage-locations").visible());
+        assert!(window.find("plugin-filter-toggle").visible());
+        assert!(window.find("plugin-more-menu-toggle").visible());
+        assert!(window.try_find("plugin-scan-now").is_none());
+        assert!(window.try_find("plugin-manage-locations").is_none());
+        assert!(window.try_find("plugin-format-vst3").is_none());
+        assert!(window.try_find("plugin-group-flat").is_none());
     });
 
     // The browser cache must observe a scan-only publication while the same
@@ -57,9 +61,21 @@ fn plugin_browser_distinguishes_empty_scanning_and_unmatched_results(
     cx.update(|window, cx| {
         assert!(window.find("plugin-picker-scanning").visible());
         assert!(window.try_find("plugin-picker-empty").is_none());
+        window.click("plugin-more-menu-toggle", cx);
+    });
+    render(cx);
+    cx.update(|window, cx| {
         assert!(window.find("plugin-scan-now").visible());
         assert!(window.find("plugin-manage-locations").visible());
         window.click("plugin-scan-now", cx);
+    });
+    render(cx);
+    // The scan action is disabled while scanning, so close the menu before
+    // interacting with controls behind its occluding layer.
+    cx.simulate_keystrokes("escape");
+    render(cx);
+    cx.update(|window, _| {
+        assert!(window.try_find("plugin-more-menu").is_none());
     });
     let handle = runtime.handle();
     let receipt = handle
@@ -86,6 +102,10 @@ fn plugin_browser_distinguishes_empty_scanning_and_unmatched_results(
         assert!(window.find("plugin-group-0").visible());
         assert!(window.find("plugin-row-1").visible());
         assert!(window.try_find("plugin-picker-scanning").is_none());
+        window.click("plugin-filter-toggle", cx);
+    });
+    render(cx);
+    cx.update(|window, cx| {
         window.click("plugin-format-vst3", cx);
     });
     render(cx);
@@ -95,7 +115,10 @@ fn plugin_browser_distinguishes_empty_scanning_and_unmatched_results(
         window.click("plugin-format-clap", cx);
     });
     render(cx);
+    cx.simulate_keystrokes("escape");
+    render(cx);
     cx.update(|window, cx| {
+        assert!(window.try_find("plugin-filter-popover").is_none());
         assert!(window.find("plugin-row-1").visible());
         // Collapse the group header and verify the child row disappears.
         window.click("plugin-group-0", cx);
@@ -202,6 +225,10 @@ fn plugin_chip_opens_browser_for_unbound_and_locations_return_to_same_node(
         assert!(window.find("plugin-search").visible());
         assert!(window.find("plugin-replace-banner").visible());
         assert!(window.try_find("binding-menu").is_none());
+        window.click("plugin-more-menu-toggle", cx);
+    });
+    render(cx);
+    cx.update(|window, cx| {
         window.click("plugin-manage-locations", cx);
     });
     cx.update(|window, cx| {
@@ -267,7 +294,11 @@ fn large_plugin_catalog_renders_only_visible_rows_and_can_scroll_to_last(
     ));
     let (view, cx, runtime) = test_shell_with(cx, context);
     open_plugin_browser(&view, cx);
+    cx.update(|window, cx| window.click("plugin-filter-toggle", cx));
+    render(cx);
     cx.update(|window, cx| window.click("plugin-group-flat", cx));
+    render(cx);
+    cx.simulate_keystrokes("escape");
     render(cx);
     cx.update(|window, _| {
         assert!(window.find("plugin-row-0").visible());
@@ -468,10 +499,22 @@ fn unavailable_plugin_inspector_keeps_clear_and_the_saved_preset(
     settle_panels(cx);
     cx.update(|window, cx| {
         assert!(window.find("plugin-replace-banner").visible());
+        assert!(
+            window
+                .try_find("plugin-browser-toggle-unsupported")
+                .is_none()
+        );
+        window.click("plugin-filter-toggle", cx);
+    });
+    render(cx);
+    cx.update(|window, cx| {
         window.click("plugin-browser-toggle-unsupported", cx);
     });
     render(cx);
+    cx.simulate_keystrokes("escape");
+    render(cx);
     cx.update(|window, _| {
+        assert!(window.try_find("plugin-filter-popover").is_none());
         let unsupported_el = window.find("unsupported-plugin-0");
         assert!(unsupported_el.visible());
     });

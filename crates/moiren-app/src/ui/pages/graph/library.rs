@@ -10,9 +10,11 @@ use crate::ui::presentation::plugins::{
     PluginCategory, channel_summary, class_matches, descriptor_matches, format_name,
     normalize_category, scan_error, scan_phase_text, unsupported_reason,
 };
-use crate::ui::shell::sidebar::{LibraryTab, PluginGroupMode};
+use crate::ui::shell::sidebar::{LibraryPopover, LibraryTab, PluginGroupMode};
 use crate::ui::state::UiFailure;
-use crate::ui::widgets::layout::{NoticeBlock, RoutingTag, SectionTitle};
+use crate::ui::widgets::anchored_popover;
+use crate::ui::widgets::layout::{NoticeBlock, PopoverSurface, RoutingTag, SectionTitle};
+use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
 use crate::ui::widgets::overlay_scrollbar::notify_owner;
 use moiren_core::graph::{NodeId, NodeKind};
 use moiren_plugins::spec::{PluginBusLayout, PluginFormat};
@@ -79,13 +81,13 @@ impl Render for PluginDragGhost {
     }
 }
 
-pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
+pub(crate) fn library_tabs(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
     let tab = shell.library.tab;
     let state = shell.state.read(cx);
     let plugin_count = state.snapshot.plugins.entries().count();
     let this = cx.entity();
 
-    let tab_bar = div()
+    div()
         .id("library-tabs")
         .flex_none()
         .w_full()
@@ -104,6 +106,7 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
                             this.update(cx, |shell, cx| {
                                 shell.library.tab = LibraryTab::Nodes;
                                 shell.library.replace_target = None;
+                                shell.library.popover = None;
                                 cx.notify();
                             });
                         }
@@ -121,6 +124,7 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
                         move |_, _, cx| {
                             this.update(cx, |shell, cx| {
                                 shell.library.tab = LibraryTab::Plugins;
+                                shell.library.popover = None;
                                 cx.notify();
                             });
                         },
@@ -128,29 +132,33 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
                     .id("library-tab-plugins"),
                 ),
         )
-        .gpui_test_observe();
-
-    let body = match tab {
-        LibraryTab::Nodes => nodes_tab_content(shell, cx).into_any_element(),
-        LibraryTab::Plugins => plugins_tab_content(shell, cx).into_any_element(),
-    };
-
-    div()
-        .id("session-io-panel")
-        .flex()
-        .flex_col()
-        .flex_none()
-        .h_full()
-        .w_full()
-        .bg(theme::surface::PANEL)
-        .border_r_1()
-        .border_color(theme::border::DEFAULT)
-        .child(tab_bar)
-        .child(body)
         .gpui_test_observe()
 }
 
-fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
+pub(crate) fn library_header(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
+    match shell.library.tab {
+        LibraryTab::Nodes => div()
+            .px(px(theme::RAIL_PAD))
+            .pt(px(0.))
+            .pb(px(theme::SPACE_2))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(crate::ui::widgets::text_input(&shell.graph_view.node_search).id("node-search"))
+            .into_any_element(),
+        LibraryTab::Plugins => plugins_header(shell, cx).into_any_element(),
+    }
+}
+
+pub(crate) fn library_body(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
+    match shell.library.tab {
+        LibraryTab::Nodes => nodes_list_content(shell, cx).into_any_element(),
+        LibraryTab::Plugins => plugins_list_content(shell, cx).into_any_element(),
+    }
+}
+
+fn nodes_list_content(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
     use controls::*;
     let query = shell.graph_view.node_search.read(cx).value();
     let mut items = div()
@@ -268,44 +276,21 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
     if count == 0 {
         items = items.child(label(t!("No matching nodes")));
     }
+    // The container scrolls inside the cached panel, so its offset rides
+    // LibraryKey; the overlay scrollbar sits beside the cached panel under
+    // the shared `flex_1 min_h_0` viewport wrapper in `library_host`.
     div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
+        .id("node-library-scroll")
         .flex()
         .flex_col()
-        .child(
-            div()
-                .px(px(theme::RAIL_PAD))
-                .pt(px(0.))
-                .pb(px(theme::SPACE_2))
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    crate::ui::widgets::text_input(&shell.graph_view.node_search).id("node-search"),
-                ),
-        )
-        .child(
-            // The container scrolls inside the cached panel, so its offset
-            // rides LibraryKey; the overlay scrollbar sits on `library_host`
-            // sized to this viewport's measured bounds.
-            div()
-                .id("node-library-scroll")
-                .flex()
-                .flex_col()
-                .w_full()
-                .flex_1()
-                .min_h_0()
-                .px(px(theme::RAIL_PAD))
-                .track_scroll(&shell.library.scroll)
-                .restrict_scroll_to_axis()
-                .overflow_y_scroll()
-                .on_scroll_wheel(notify_owner(cx.entity()))
-                .child(items)
-                .gpui_test_observe(),
-        )
+        .size_full()
+        .px(px(theme::RAIL_PAD))
+        .track_scroll(&shell.library.scroll)
+        .restrict_scroll_to_axis()
+        .overflow_y_scroll()
+        .on_scroll_wheel(notify_owner(cx.entity()))
+        .child(items)
+        .gpui_test_observe()
 }
 
 enum BrowserRow {
@@ -440,37 +425,18 @@ fn plugin_browser_rows(
     rows
 }
 
-fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
-    use controls::*;
-    let state = shell.state.read(cx);
-    let snapshot = &state.snapshot;
-    let this = cx.entity();
-    let filter = shell.library.plugin_format;
-    let group_mode = shell.library.plugin_group;
-    let query_raw = shell.library.plugin_search.read(cx).value();
-    let query = query_raw.trim().to_lowercase();
-    let searching = !query.is_empty();
-    let scan_message = scan_phase_text(snapshot.plugin_scan.phase);
-    let scanning = scan_message.is_some();
-
-    let active_replace = shell.library.replace_target.and_then(|node_id| {
-        snapshot
-            .graph
-            .graph
-            .get_node(node_id)
-            .ok()
-            .filter(|n| n.kind() == NodeKind::Plugin)
-            .and_then(|_| snapshot.graph.node(node_id))
-            .map(|entry| (node_id, crate::ui::presentation::display_label(entry)))
-    });
-
+fn filtered_plugins<'a>(
+    snapshot: &'a crate::service::AppSnapshot,
+    filter: Option<PluginFormat>,
+    query: &str,
+) -> (Vec<(&'a str, &'a crate::service::PluginEntry)>, Vec<usize>) {
     let matches_format = |format| filter.is_none_or(|selected| selected == format);
     let mut usable: Vec<(&str, &crate::service::PluginEntry)> = snapshot
         .plugins
         .entries()
         .filter(|(_, plugin)| {
             matches_format(plugin.descriptor.format)
-                && descriptor_matches(&plugin.descriptor, &query)
+                && descriptor_matches(&plugin.descriptor, query)
         })
         .collect();
     usable.sort_by(|(id_a, a), (id_b, b)| {
@@ -487,12 +453,60 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .iter()
         .enumerate()
         .filter_map(|(index, plugin)| {
-            (matches_format(plugin.identity.format) && class_matches(&plugin.identity, &query))
+            (matches_format(plugin.identity.format) && class_matches(&plugin.identity, query))
                 .then_some(index)
         })
         .collect();
+    (usable, unsupported)
+}
 
-    let rows = plugin_browser_rows(shell, &usable, &unsupported, group_mode, searching);
+pub(crate) fn plugin_list_has_rows(shell: &StudioShell, cx: &App) -> bool {
+    let snapshot = &shell.state.read(cx).snapshot;
+    if scan_phase_text(snapshot.plugin_scan.phase).is_some() {
+        return false;
+    }
+    let filter = shell.library.plugin_format;
+    let query_raw = shell.library.plugin_search.read(cx).value();
+    let query = query_raw.trim().to_lowercase();
+    let matches_format = |format| filter.is_none_or(|selected| selected == format);
+    let has_usable = snapshot.plugins.entries().any(|(_, plugin)| {
+        matches_format(plugin.descriptor.format) && descriptor_matches(&plugin.descriptor, &query)
+    });
+    has_usable
+        || (shell.library.show_unsupported
+            && snapshot.plugins.unsupported().iter().any(|plugin| {
+                matches_format(plugin.identity.format) && class_matches(&plugin.identity, &query)
+            }))
+}
+
+fn anchor_or_fallback(
+    bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    position: Point<Pixels>,
+) -> Bounds<Pixels> {
+    let rect = bounds.get();
+    if rect.size.height > px(0.) {
+        rect
+    } else {
+        Bounds::new(position, size(px(28.), px(28.)))
+    }
+}
+
+fn plugins_header(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
+    use controls::*;
+    let state = shell.state.read(cx);
+    let snapshot = &state.snapshot;
+    let this = cx.entity();
+
+    let active_replace = shell.library.replace_target.and_then(|node_id| {
+        snapshot
+            .graph
+            .graph
+            .get_node(node_id)
+            .ok()
+            .filter(|n| n.kind() == NodeKind::Plugin)
+            .and_then(|_| snapshot.graph.node(node_id))
+            .map(|entry| (node_id, crate::ui::presentation::display_label(entry)))
+    });
 
     let mut header = div()
         .px(px(theme::RAIL_PAD))
@@ -546,23 +560,150 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         );
     }
 
-    header = header
-        .child(crate::ui::widgets::text_input(&shell.library.plugin_search).id("plugin-search"))
-        .child(plugin_browser_format_filters(filter, cx))
-        .child(plugin_browser_group_filters(group_mode, cx));
+    let filter_active = shell.library.plugin_format.is_some()
+        || shell.library.plugin_group != PluginGroupMode::Category
+        || shell.library.show_unsupported;
+    let filter_open = matches!(shell.library.popover, Some(LibraryPopover::Filter { .. }));
+    let more_open = matches!(shell.library.popover, Some(LibraryPopover::More { .. }));
 
-    let list_body = if let Some(message) = &scan_message {
+    let filter_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+    let measure_filter = filter_bounds.clone();
+    let filter_this = this.clone();
+    let filter_button = button("plugin-filter-toggle", t!("Filter plugins"))
+        .icon(ActionIcon::Filter)
+        .icon_only()
+        .size(ControlSize::Xs);
+    let filter_button = if filter_active {
+        filter_button.choice(true)
+    } else {
+        filter_button.quiet_choice(filter_open)
+    }
+    .on_click(move |event, _, cx| {
+        let anchor = anchor_or_fallback(filter_bounds.clone(), event.position());
+        filter_this.update(cx, |shell, cx| {
+            shell.library.popover =
+                if matches!(shell.library.popover, Some(LibraryPopover::Filter { .. })) {
+                    None
+                } else {
+                    Some(LibraryPopover::Filter { anchor })
+                };
+            cx.notify();
+        });
+    });
+
+    let more_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+    let measure_more = more_bounds.clone();
+    let more_this = this.clone();
+    let more_button = button("plugin-more-menu-toggle", t!("Plugin options"))
+        .icon(ActionIcon::DotsVertical)
+        .icon_only()
+        .size(ControlSize::Xs)
+        .quiet_choice(more_open)
+        .on_click(move |event, _, cx| {
+            let anchor = anchor_or_fallback(more_bounds.clone(), event.position());
+            more_this.update(cx, |shell, cx| {
+                shell.library.popover =
+                    if matches!(shell.library.popover, Some(LibraryPopover::More { .. })) {
+                        None
+                    } else {
+                        Some(LibraryPopover::More { anchor })
+                    };
+                cx.notify();
+            });
+        });
+
+    let toolbar = div()
+        .flex()
+        .items_center()
+        .gap(px(theme::SPACE_1))
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .child(
+                    canvas(
+                        move |bounds, _, _| measure_filter.set(bounds),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(filter_button),
+        )
+        .child(div().flex_1().min_w_0().child(
+            crate::ui::widgets::text_input(&shell.library.plugin_search).id("plugin-search"),
+        ))
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .child(
+                    canvas(
+                        move |bounds, _, _| measure_more.set(bounds),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(more_button),
+        );
+
+    let plugin_settings = &shell.settings.plugins;
+    header
+        .child(toolbar)
+        .when_some(plugin_settings.dispatch_error.as_ref(), |hdr, error| {
+            hdr.child(browser_error(
+                "plugin-picker-dispatch-error",
+                t!(
+                    "Could not submit the plugin request: %{error}",
+                    error = failure_text(&UiFailure::Dispatch(error.clone()))
+                ),
+            ))
+        })
+        .when_some(plugin_settings.dialog_error.as_deref(), |hdr, error| {
+            hdr.child(browser_error(
+                "plugin-picker-dialog-error",
+                t!("Could not open the plugin picker: %{error}", error = error),
+            ))
+        })
+        .when_some(snapshot.plugin_scan.result.as_ref(), |hdr, result| {
+            hdr.when_some(
+                match result {
+                    crate::service::PluginScanSummary::Error { cause } => Some(t!(
+                        "Plugin scan failed: %{error}",
+                        error = scan_error(cause)
+                    )),
+                    _ => None,
+                },
+                |hdr, error| hdr.child(browser_error("plugin-picker-scan-error", error)),
+            )
+        })
+}
+
+fn plugins_list_content(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
+    let state = shell.state.read(cx);
+    let snapshot = &state.snapshot;
+    let this = cx.entity();
+    let filter = shell.library.plugin_format;
+    let group_mode = shell.library.plugin_group;
+    let query_raw = shell.library.plugin_search.read(cx).value();
+    let query = query_raw.trim().to_lowercase();
+    let searching = !query.is_empty();
+    let scan_message = scan_phase_text(snapshot.plugin_scan.phase);
+
+    let (usable, unsupported) = filtered_plugins(snapshot, filter, &query);
+    let rows = plugin_browser_rows(shell, &usable, &unsupported, group_mode, searching);
+
+    if let Some(message) = &scan_message {
         div()
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .px(px(theme::RAIL_PAD))
             .py(px(theme::SPACE_3))
             .child(browser_message("plugin-picker-scanning", message.clone()))
             .into_any_element()
     } else if snapshot.plugins.is_empty() && snapshot.plugins.unsupported().is_empty() {
         div()
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .px(px(theme::RAIL_PAD))
             .py(px(theme::SPACE_3))
             .child(browser_message(
@@ -572,8 +713,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
             .into_any_element()
     } else if rows.is_empty() {
         div()
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .px(px(theme::RAIL_PAD))
             .py(px(theme::SPACE_3))
             .child(browser_message(
@@ -690,7 +830,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .aria_selected(selected)
                             .w_full()
                             .h(px(PLUGIN_ROW_HEIGHT))
-                            .pl(px(if *grouped { 16. } else { 8. }))
+                            .pl(px(if *grouped { 20. } else { 8. }))
                             .pr(px(8.))
                             .rounded(px(theme::RADIUS_SM))
                             .border_1()
@@ -727,13 +867,6 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                     cx.notify();
                                 });
                             })
-                            .child(div().flex_none().size(px(5.)).rounded_full().bg(
-                                if descriptor.has_editor {
-                                    theme::border::FOCUS
-                                } else {
-                                    theme::fg::MUTED
-                                },
-                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -765,7 +898,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .id(SharedString::from(format!("unsupported-plugin-{index}")))
                             .w_full()
                             .h(px(PLUGIN_ROW_HEIGHT))
-                            .pl(px(16.))
+                            .pl(px(20.))
                             .pr(px(8.))
                             .flex()
                             .items_center()
@@ -800,126 +933,138 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .on_scroll_wheel(notify_owner(this.clone()))
         .size_full();
 
-        // The overlay scrollbar is mounted once on the outer `library_host`.
+        // The overlay scrollbar is mounted as a direct sibling under the
+        // `flex_1 min_h_0` viewport wrapper in `library_host`.
         div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
+            .id("plugin-library-scroll")
+            .size_full()
             .px(px(theme::RAIL_PAD))
-            .py(px(theme::SPACE_1))
             .child(list)
+            .gpui_test_observe()
             .into_any_element()
+    }
+}
+
+pub(crate) fn library_popover_overlay(
+    shell: &StudioShell,
+    window: &Window,
+    cx: &Context<StudioShell>,
+) -> AnyElement {
+    let Some(popover) = shell.library.popover else {
+        return div().into_any_element();
     };
-
-    let unsupported_total = snapshot.plugins.unsupported().len();
-    let plugin_settings = &shell.settings.plugins;
-    let importing = scanning || shell.plugin_import_pending(cx);
-    let scan_this = this.clone();
-    let loc_this = this.clone();
-    let toggle_unsup_this = this.clone();
-
-    let footer = div()
-        .flex_none()
-        .px(px(theme::RAIL_PAD))
-        .py(px(theme::SPACE_2))
-        .border_t_1()
-        .border_color(theme::border::DEFAULT)
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .when(unsupported_total > 0, |foot| {
-            foot.child(
-                button(
-                    "plugin-browser-toggle-unsupported",
-                    if shell.library.show_unsupported {
-                        t!("Hide unsupported (%{count})", count = unsupported_total)
-                    } else {
-                        t!("Show unsupported (%{count})", count = unsupported_total)
-                    },
-                )
-                .size(ControlSize::Xs)
-                .full_width()
-                .variant(ButtonVariant::Ghost)
-                .justify_start()
-                .on_click(move |_, _, cx| {
-                    toggle_unsup_this.update(cx, |shell, cx| {
-                        shell.library.show_unsupported = !shell.library.show_unsupported;
-                        cx.notify();
-                    });
-                }),
-            )
-        })
-        .child(
-            div()
-                .flex()
-                .gap(px(theme::SPACE_1))
-                .child(
-                    div().flex_1().child(
-                        button("plugin-scan-now", t!("Scan now"))
-                            .size(ControlSize::Xs)
-                            .full_width()
-                            .variant(ButtonVariant::Ghost)
-                            .disabled(importing)
+    let this = cx.entity();
+    let dismiss = this.clone();
+    let dismiss_fn = move |cx: &mut App| {
+        dismiss.update(cx, |shell, cx| {
+            shell.library.popover = None;
+            cx.notify();
+        });
+    };
+    match popover {
+        LibraryPopover::Filter { anchor } => {
+            let unsupported_total = shell.state.read(cx).snapshot.plugins.unsupported().len();
+            let width = 248.;
+            let estimated_height = if unsupported_total > 0 { 190. } else { 148. };
+            let placed = anchored_popover::under_anchor(
+                anchor,
+                width,
+                estimated_height,
+                window.viewport_size(),
+            );
+            let filter = shell.library.plugin_format;
+            let group_mode = shell.library.plugin_group;
+            let show_unsupported = shell.library.show_unsupported;
+            let toggle_unsup_this = this.clone();
+            let surface = PopoverSurface::panel("plugin-filter-surface")
+                .width(width)
+                .child(SectionTitle::caption(t!("Format")))
+                .child(plugin_browser_format_filters(filter, cx))
+                .child(SectionTitle::caption(t!("Group by")))
+                .child(plugin_browser_group_filters(group_mode, cx))
+                .when(unsupported_total > 0, |panel| {
+                    panel
+                        .child(div().w_full().h(px(1.)).bg(theme::border::HAIRLINE))
+                        .child(
+                            ActionButton::menu_item(
+                                "plugin-browser-toggle-unsupported",
+                                if show_unsupported {
+                                    t!("Hide unsupported (%{count})", count = unsupported_total)
+                                } else {
+                                    t!("Show unsupported (%{count})", count = unsupported_total)
+                                },
+                                Some(show_unsupported),
+                            )
                             .on_click(move |_, _, cx| {
-                                scan_this.update(cx, |shell, cx| {
-                                    shell.request_plugin_action(
-                                        AppRequest::ScanPlugins { force: false },
-                                        cx,
-                                    );
+                                toggle_unsup_this.update(cx, |shell, cx| {
+                                    shell.library.show_unsupported =
+                                        !shell.library.show_unsupported;
+                                    cx.notify();
                                 });
                             }),
-                    ),
+                        )
+                });
+            let box_el = claim_presses(
+                div()
+                    .id("plugin-filter-popover")
+                    .absolute()
+                    .left(px(placed.left))
+                    .top(px(placed.top))
+                    .occlude()
+                    .child(surface)
+                    .gpui_test_observe(),
+            );
+            occluding_page("plugin-filter-page", true, dismiss_fn, box_el)
+        }
+        LibraryPopover::More { anchor } => {
+            let snapshot = &shell.state.read(cx).snapshot;
+            let scanning = scan_phase_text(snapshot.plugin_scan.phase).is_some();
+            let importing = scanning || shell.plugin_import_pending(cx);
+            let width = 180.;
+            let (pad, gap) = PopoverSurface::menu_metrics();
+            let row_h = ControlSize::Small.metrics().height;
+            let height = 2. * row_h + gap + 2. * pad;
+            let placed =
+                anchored_popover::under_anchor(anchor, width, height, window.viewport_size());
+            let scan_this = this.clone();
+            let loc_this = this.clone();
+            let surface = PopoverSurface::menu("plugin-more-surface")
+                .width(width)
+                .child(
+                    ActionButton::menu_item("plugin-scan-now", t!("Scan now"), None)
+                        .disabled(importing)
+                        .on_click(move |_, _, cx| {
+                            scan_this.update(cx, |shell, cx| {
+                                shell.library.popover = None;
+                                shell.request_plugin_action(
+                                    AppRequest::ScanPlugins { force: false },
+                                    cx,
+                                );
+                            });
+                        }),
                 )
                 .child(
-                    div().flex_1().child(
-                        button("plugin-manage-locations", t!("Locations"))
-                            .size(ControlSize::Xs)
-                            .full_width()
-                            .variant(ButtonVariant::Ghost)
-                            .on_click(move |_, window, cx| {
-                                loc_this
-                                    .update(cx, |shell, cx| shell.open_plugin_settings(window, cx));
-                            }),
-                    ),
-                ),
-        )
-        .when_some(plugin_settings.dispatch_error.as_ref(), |foot, error| {
-            foot.child(browser_error(
-                "plugin-picker-dispatch-error",
-                t!(
-                    "Could not submit the plugin request: %{error}",
-                    error = failure_text(&UiFailure::Dispatch(error.clone()))
-                ),
-            ))
-        })
-        .when_some(plugin_settings.dialog_error.as_deref(), |foot, error| {
-            foot.child(browser_error(
-                "plugin-picker-dialog-error",
-                t!("Could not open the plugin picker: %{error}", error = error),
-            ))
-        })
-        .when_some(snapshot.plugin_scan.result.as_ref(), |foot, result| {
-            foot.when_some(
-                match result {
-                    crate::service::PluginScanSummary::Error { cause } => Some(t!(
-                        "Plugin scan failed: %{error}",
-                        error = scan_error(cause)
-                    )),
-                    _ => None,
-                },
-                |foot, error| foot.child(browser_error("plugin-picker-scan-error", error)),
-            )
-        });
-
-    div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .child(header)
-        .child(list_body)
-        .child(footer)
+                    ActionButton::menu_item("plugin-manage-locations", t!("Locations"), None)
+                        .on_click(move |_, window, cx| {
+                            loc_this.update(cx, |shell, cx| {
+                                shell.library.popover = None;
+                                shell.open_plugin_settings(window, cx);
+                            });
+                        }),
+                );
+            let box_el = claim_presses(
+                div()
+                    .id("plugin-more-menu")
+                    .absolute()
+                    .left(px(placed.left))
+                    .top(px(placed.top))
+                    .occlude()
+                    .child(surface)
+                    .gpui_test_observe(),
+            );
+            occluding_page("plugin-more-page", true, dismiss_fn, box_el)
+        }
+    }
 }
 
 fn plugin_browser_format_filters(filter: Option<PluginFormat>, cx: &Context<StudioShell>) -> Div {
