@@ -533,13 +533,10 @@ impl RenderOnce for RailNavItem {
             .gap(px(10.))
             .justify_start()
             .rounded(px(theme::RADIUS_MD))
-            .font_family(t::FONT)
-            .text_size(px(theme::TEXT_SM))
-            .line_height(px(theme::LINE_LABEL))
-            .font_weight(if active {
-                FontWeight::BOLD
+            .text_role(if active {
+                theme::TextRole::LabelStrong
             } else {
-                FontWeight::NORMAL
+                theme::TextRole::Label
             })
             .when(active, |s| {
                 s.child(
