@@ -3,13 +3,21 @@ use moiren_app::{
         AppPreferences, ExportDocument, GraphEdgeDocument, GraphNodeKind, ProjectDocument,
         SendTapDocument, StartupDocuments, save_preferences_at, save_project,
     },
-    service::{ExportDirection, ServiceGraph},
+    service::{ExportDirection, GraphEdit, ServiceGraph},
 };
+use moiren_core::graph::NodeKind;
 use moiren_engine::node::VirtualEndpointId;
 use std::path::Path;
 
 pub(super) fn document() -> anyhow::Result<ProjectDocument> {
-    let snapshot = ServiceGraph::default().snapshot();
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Gain,
+            channels: 2,
+        })
+        .map_err(anyhow::Error::msg)?;
+    let snapshot = service.snapshot();
     let mut document = ProjectDocument::from_parts(
         "Moiren VAD integration stage1",
         &snapshot.exports,
@@ -20,7 +28,6 @@ pub(super) fn document() -> anyhow::Result<ProjectDocument> {
         .graph
         .as_mut()
         .expect("from_parts retains topology");
-    graph.nodes.retain(|node| node.kind != GraphNodeKind::Pan);
     for node in &mut graph.nodes {
         node.source = None;
         node.output_endpoint_id = None;
