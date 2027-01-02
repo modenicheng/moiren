@@ -205,6 +205,12 @@ impl Element for SmoothScroll {
             }
             bubble_handle.set_offset(before);
             state.applied = before;
+            // A cache owner may have captured the transient native jump (its
+            // notify_owner listener runs between the container listener and
+            // this one). Announce the reverted offset so the panel key records
+            // `before`, not the jump, even if the first frame lands directly on
+            // the animation's destination.
+            cx.notify(view);
             if state.smooth.borrow().is_active() {
                 let drive_state = bubble_state.clone();
                 let drive_handle = bubble_handle.clone();
