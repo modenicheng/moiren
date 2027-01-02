@@ -516,7 +516,7 @@ fn perf_kpi(
         .child(
             div()
                 .truncate()
-                .text_role(theme::TextRole::MetricXs)
+                .text_role(theme::TextRole::Label)
                 .text_color(theme::fg::MUTED)
                 .child(label_text.into()),
         )
@@ -524,7 +524,6 @@ fn perf_kpi(
             div()
                 .truncate()
                 .text_role(theme::TextRole::MetricSm)
-                .font_weight(FontWeight::BOLD)
                 .text_color(accent)
                 .child(value.into()),
         )
@@ -642,8 +641,8 @@ fn perf(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
             },
             theme::signal::INPUT,
             rt_total
-                .map(|pct| format!("RT {pct:.1}%"))
-                .unwrap_or_else(|| "RT —".into()),
+                .map(|pct| t!("RT %{value}", value = format!("{pct:.1}%")).into_owned())
+                .unwrap_or_else(|| t!("RT —").into_owned()),
         ))
         .child(perf_kpi(
             t!("DSP load"),
@@ -662,7 +661,7 @@ fn perf(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
                 .map(|pct| format!("{pct:.1}%"))
                 .unwrap_or_else(|| "—".into()),
             theme::fg::PRIMARY,
-            "60 s",
+            t!("60 s"),
         ))
         .into_any_element();
 
@@ -676,9 +675,9 @@ fn perf(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
                 .flex()
                 .items_center()
                 .gap(px(theme::SPACE_2))
-                .child(legend_dot("Moiren", theme::signal::INPUT))
-                .child(legend_dot("DSP", theme::border::FOCUS))
-                .child(legend_dot("RT", theme::node::SOURCE))
+                .child(legend_dot(t!("Moiren"), theme::signal::INPUT))
+                .child(legend_dot(t!("DSP"), theme::border::FOCUS))
+                .child(legend_dot(t!("RT"), theme::node::SOURCE))
                 .child(legend_dot(t!("System"), theme::fg::MUTED)),
         )
         .child(
