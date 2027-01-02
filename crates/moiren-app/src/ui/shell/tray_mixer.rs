@@ -35,6 +35,7 @@ use crate::ui::widgets::fader::{FaderScale, fader};
 use crate::ui::widgets::layout::ButtonGroupFrame;
 use crate::ui::widgets::meters::{VERTICAL_CLIP_REACH, paint_clip_lamp, paint_meter_fill};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, overlay_scrollbar};
+use crate::ui::widgets::smooth_scroll::SmoothScroll;
 use gpui_kit::base::ScrollbarAxis;
 use moiren_core::graph::{NodeId, NodeKind};
 
@@ -206,12 +207,14 @@ impl Render for TrayMixer {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(
+            .child(SmoothScroll::new(
+                "smooth-scroll-tray-mixer-strips",
+                &self.strips_scroll,
                 self.panel
                     .clone()
                     .cached(StyleRefinement::default().size_full())
                     .into_any_element(),
-            )
+            ))
             .when(!empty, |el| {
                 el.child(overlay_scrollbar(
                     &self.strips_scroll,

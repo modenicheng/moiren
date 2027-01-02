@@ -6,6 +6,7 @@ use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
 use crate::ui::shell::preferences::PreferenceMessage;
 use crate::ui::widgets::layout::{CardShell, NoticeBlock, ReadingColumn, SectionTitle};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, overlay_scrollbar};
+use crate::ui::widgets::smooth_scroll::SmoothScroll;
 use controls::*;
 use gpui_kit::base::FocusTrapElement;
 use gpui_kit::base::ScrollbarAxis;
@@ -169,8 +170,16 @@ pub(crate) fn mount(shell: &StudioShell, _window: &Window) -> AnyElement {
             "scrollbar-settings-scroll",
             ScrollbarAxis::Vertical,
         ));
+    let mut panel: AnyElement = shell
+        .settings
+        .panel
+        .clone()
+        .cached(StyleRefinement::default().size_full())
+        .into_any_element();
     if section == Section::Diagnostics && shell.settings.licenses.open.is_some() {
         let licenses_scroll = shell.settings.licenses.scroll();
+        panel = SmoothScroll::new("smooth-scroll-settings-licenses", &licenses_scroll, panel)
+            .into_any_element();
         if let Some(overlay) =
             sub_scroll_overlay(pane, &licenses_scroll, "scrollbar-settings-licenses")
         {
@@ -179,6 +188,12 @@ pub(crate) fn mount(shell: &StudioShell, _window: &Window) -> AnyElement {
     }
     if section == Section::Plugins && shell.settings.plugins.library_list_mounted.get() {
         let library_scroll = shell.settings.plugins.library_scroll();
+        panel = SmoothScroll::new(
+            "smooth-scroll-settings-plugins-library",
+            &library_scroll,
+            panel,
+        )
+        .into_any_element();
         if let Some(overlay) =
             sub_scroll_overlay(pane, &library_scroll, "scrollbar-settings-plugins-library")
         {
@@ -192,13 +207,11 @@ pub(crate) fn mount(shell: &StudioShell, _window: &Window) -> AnyElement {
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .child(
-            shell
-                .settings
-                .panel
-                .clone()
-                .cached(StyleRefinement::default().size_full()),
-        )
+        .child(SmoothScroll::new(
+            "smooth-scroll-settings-page",
+            scroll,
+            panel,
+        ))
         .child(overlays)
         .into_any_element()
 }
