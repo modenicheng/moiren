@@ -31,6 +31,7 @@ fn routing_actions_preserve_send_gain_select_the_edge_and_keep_apply_explicit(
         assert_eq!(edge.params().gain, gain);
         assert_eq!(graph.active_revision, None);
     });
+    settle_panels(cx);
     cx.update(|window, cx| window.click(SharedString::from(format!("input-{edge:?}")), cx));
     view.update(cx, |shell, _| {
         assert_eq!(shell.selection.route, Some(ports));
@@ -619,6 +620,7 @@ fn routing_rows_select_and_double_click_jumps_to_the_graph(cx: &mut TestAppConte
     let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     show_mixer(&view, cx);
+    settle_panels(cx);
     let (edge, ports) = view.update(cx, |shell, cx| {
         let edge = &shell.state.read(cx).snapshot.graph.graph.edges()[0];
         (edge.id(), (edge.src_port(), edge.dst_port()))
