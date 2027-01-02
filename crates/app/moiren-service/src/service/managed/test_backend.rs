@@ -12,11 +12,13 @@ use std::{
 
 use moiren_core::graph::{NodeId, NodeKind, SendParams};
 use moiren_engine::{
-    boundary::{BoundaryReport, ConstantSource, RtAudioSink},
+    boundary::{BoundaryReport, ConstantSource, DiscardSink, RtAudioSink},
     buffer::AudioBlock,
     compiler::{CompiledBindings, NodeBindings},
     host::*,
-    node::{DeviceOptions, InputConfig, InputSource, OutputConfig, OutputTarget},
+    node::{
+        DeviceOptions, InputConfig, InputSource, OutputConfig, OutputTarget, UNBOUND_SOFTWARE_NAME,
+    },
     processor::ProcessContext,
     runtime::Engine,
     sample::ProcessingSample,
@@ -102,6 +104,21 @@ impl<S: ProcessingSample> EngineBackend<S> for FakeBackend {
                 NodeConfig::Input(config) => {
                     self.0.sources.fetch_add(1, Ordering::SeqCst);
                     let channels = config.channels;
+                    if matches!(
+                        &config.source,
+                        InputSource::Software { name } if name == UNBOUND_SOFTWARE_NAME
+                    ) {
+                        bindings
+                            .bind_source(
+                                node,
+                                ConstantSource {
+                                    channels,
+                                    value: 0.0,
+                                },
+                            )
+                            .unwrap();
+                        continue;
+                    }
                     let hz = self.0.tone_hz.load(Ordering::Relaxed);
                     if hz == 0 {
                         bindings
@@ -129,6 +146,20 @@ impl<S: ProcessingSample> EngineBackend<S> for FakeBackend {
                 }
                 NodeConfig::Output(config) => {
                     self.0.sinks.fetch_add(1, Ordering::SeqCst);
+                    if matches!(
+                        &config.target,
+                        OutputTarget::Software { name } if name == UNBOUND_SOFTWARE_NAME
+                    ) {
+                        bindings
+                            .bind_sink(
+                                node,
+                                DiscardSink {
+                                    channels: config.channels,
+                                },
+                            )
+                            .unwrap();
+                        continue;
+                    }
                     bindings
                         .bind_sink(
                             node,

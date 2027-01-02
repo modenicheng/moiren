@@ -320,9 +320,9 @@ impl LevelRegistry {
             matches!(
                 active.nodes.get(&node.id()),
                 Some(host::NodeConfig::Input(moiren_engine::node::InputConfig {
-                    source: moiren_engine::node::InputSource::Software { .. },
+                    source: moiren_engine::node::InputSource::Software { name },
                     ..
-                }))
+                })) if name.starts_with("moiren:tone:")
             )
         });
         let nodes = [

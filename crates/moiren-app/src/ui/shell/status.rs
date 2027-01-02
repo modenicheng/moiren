@@ -629,7 +629,7 @@ pub(super) fn sink_device_name(
 /// the engine clock — an output-free or virtual-only graph runs on it too.
 fn prospective_master_name(snapshot: &AppSnapshot) -> Option<String> {
     let graph = &snapshot.graph;
-    match crate::service::clock_master(&graph.graph, &graph.exports) {
+    match crate::service::clock_master(&graph.graph, &graph.nodes, &graph.exports) {
         Some(node) => sink_device_name(snapshot, node),
         None => Some(t!("Engine clock").into_owned()),
     }

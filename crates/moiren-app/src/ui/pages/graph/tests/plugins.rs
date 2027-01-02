@@ -424,8 +424,9 @@ fn unavailable_plugin_inspector_keeps_clear_and_the_saved_preset(
             adapt_channels: None,
         })
         .unwrap();
+    let backend = crate::service::test_backend::FakeBackend::default();
     let runtime = ServiceRuntime::spawn_with_context(
-        ManagedDriver::new(|_| panic!("plugin inspector tests must not open audio")),
+        ManagedDriver::new(move |_| Ok(Box::new(backend.clone()))),
         context,
     )
     .unwrap();

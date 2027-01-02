@@ -304,13 +304,38 @@ impl ServiceGraph {
             .checked_add(1)
             .ok_or("The graph revision space is exhausted")?;
         next.last_error = None;
+        let next_nodes = &next.nodes;
+        let next_graph = &next.graph;
+        let next_exports = &next.exports;
         next.faults.retain(|fault| {
-            use crate::service::fault_causes::{PLUGIN_INIT_FAILED, is_plugin_preparation_cause};
+            use crate::service::fault_causes::{
+                PLUGIN_INIT_FAILED, SINK_UNBOUND, SOURCE_UNBOUND, is_plugin_preparation_cause,
+            };
             let GraphSubject::Node(node) = fault.subject else {
                 return false;
             };
-            (is_plugin_preparation_cause(&fault.cause) || fault.cause == PLUGIN_INIT_FAILED)
-                && same_plugin_binding(&before, &next.nodes, &next.graph, node)
+            if is_plugin_preparation_cause(&fault.cause) || fault.cause == PLUGIN_INIT_FAILED {
+                return same_plugin_binding(&before, next_nodes, next_graph, node);
+            }
+            if fault.cause == SOURCE_UNBOUND {
+                return next_nodes
+                    .iter()
+                    .find(|entry| entry.id == node)
+                    .is_some_and(|entry| entry.source.is_none())
+                    && !next_exports
+                        .iter()
+                        .any(|export| export.binding == Some(node));
+            }
+            if fault.cause == SINK_UNBOUND {
+                return next_nodes
+                    .iter()
+                    .find(|entry| entry.id == node)
+                    .is_some_and(|entry| entry.output_endpoint_id.is_none())
+                    && !next_exports
+                        .iter()
+                        .any(|export| export.binding == Some(node));
+            }
+            false
         });
         let structural = edit_affects_prepared_structure(&edit, &before.graph);
         if structural {

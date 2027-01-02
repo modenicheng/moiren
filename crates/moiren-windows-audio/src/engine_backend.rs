@@ -30,7 +30,10 @@ use moiren_engine::{
         BackendError, CancellationToken, EngineBackend, NodeConfig, PrepareMode, PrepareRequest,
         PreparedBackend, UnavailableKind, UnsupportedKind,
     },
-    node::{DeviceMode, DeviceOptions, EndpointSelector, InputSource, OutputTarget},
+    node::{
+        DeviceMode, DeviceOptions, EndpointSelector, InputSource, OutputTarget,
+        UNBOUND_SOFTWARE_NAME,
+    },
     sample::ProcessingSample,
 };
 use observations::Counters;
@@ -254,6 +257,15 @@ fn validate_update_io<S: ProcessingSample>(
         }
         match config {
             NodeConfig::Input(input) => match &input.source {
+                InputSource::Software { name } if name == UNBOUND_SOFTWARE_NAME => bindings
+                    .bind_source(
+                        node,
+                        ConstantSource {
+                            channels: input.channels,
+                            value: 0.0,
+                        },
+                    )
+                    .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?,
                 InputSource::Software { name } => bindings
                     .bind_source(node, Tone::new(name, rate)?)
                     .map_err(|error| unsupported(UnsupportedKind::InvalidSelector, error))?,
@@ -267,6 +279,21 @@ fn validate_update_io<S: ProcessingSample>(
             },
             NodeConfig::Output(output)
                 if matches!(output.target, OutputTarget::VirtualMicrophone { .. }) => {}
+            NodeConfig::Output(output)
+                if matches!(
+                    &output.target,
+                    OutputTarget::Software { name } if name == UNBOUND_SOFTWARE_NAME
+                ) =>
+            {
+                bindings
+                    .bind_sink(
+                        node,
+                        DiscardSink {
+                            channels: output.channels,
+                        },
+                    )
+                    .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
+            }
             NodeConfig::Output(_) => {
                 return Err(unsupported(
                     UnsupportedKind::InvalidRequest,
@@ -285,7 +312,17 @@ fn io_budget(request: &PrepareRequest<'_>) -> Result<usize, BackendError> {
         .project
         .nodes
         .values()
-        .filter(|c| matches!(c, NodeConfig::Input(_) | NodeConfig::Output(_)))
+        .filter(|c| match c {
+            NodeConfig::Input(input) => !matches!(
+                &input.source,
+                InputSource::Software { name } if name == UNBOUND_SOFTWARE_NAME
+            ),
+            NodeConfig::Output(output) => !matches!(
+                &output.target,
+                OutputTarget::Software { name } if name == UNBOUND_SOFTWARE_NAME
+            ),
+            _ => false,
+        })
         .count();
     let capacity = (request.project.processing.engine.max_block_frames * 8).max(16384);
     let prepared_bytes = io_count
@@ -328,6 +365,18 @@ fn prepare_nodes<S: ProcessingSample>(
         }
         let (selector, input, device) = match config {
             NodeConfig::Input(input) => match &input.source {
+                InputSource::Software { name } if name == UNBOUND_SOFTWARE_NAME => {
+                    bindings
+                        .bind_source(
+                            node,
+                            ConstantSource {
+                                channels: input.channels,
+                                value: 0.0,
+                            },
+                        )
+                        .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
+                    continue;
+                }
                 InputSource::Software { name } => {
                     bindings
                         .bind_source(node, Tone::new(name, rate)?)
@@ -377,6 +426,17 @@ fn prepare_nodes<S: ProcessingSample>(
             NodeConfig::Output(output) => match &output.target {
                 OutputTarget::Physical(selector) => (selector, false, output.device),
                 OutputTarget::VirtualMicrophone { .. } => continue,
+                OutputTarget::Software { name } if name == UNBOUND_SOFTWARE_NAME => {
+                    bindings
+                        .bind_sink(
+                            node,
+                            DiscardSink {
+                                channels: output.channels,
+                            },
+                        )
+                        .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
+                    continue;
+                }
                 _ => unreachable!("validated output target"),
             },
             _ => continue,

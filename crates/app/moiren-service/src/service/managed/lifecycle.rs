@@ -96,16 +96,16 @@ impl ManagedDriver {
             .expect("Apply captures the requested audio configuration")
             .clone();
         let block = settings.processing.block_frames as usize;
-        let mut plugin_faults = Vec::new();
+        let mut preparation_faults = Vec::new();
         let project = preparation.configured_engine_project_with_faults(
             block,
             &settings,
             profile,
-            &mut plugin_faults,
+            &mut preparation_faults,
         );
         let project = match project {
             Ok(project) => {
-                c.graph.replace_plugin_preparation_faults(plugin_faults);
+                c.graph.replace_preparation_faults(preparation_faults);
                 project
             }
             Err(failure) => {
@@ -172,6 +172,12 @@ impl ManagedDriver {
                     owner.latest_apply_id = apply_id;
                     owner.latest_apply_revision =
                         owner.latest_apply_revision.max(preparation.revision);
+                    if let Ok(mut summary) = c.graph.managed_session_spec(c.core.desired()) {
+                        if let Some(spec) = &mut summary {
+                            spec.max_block_frames = block;
+                        }
+                        c.core.update_managed_desired(summary);
+                    }
                     self.confirm_parameters = None;
                     self.confirmation_values.clear();
                     c.graph.preparing(owner.generation, preparation.revision);

@@ -58,13 +58,14 @@ impl ManagedDriver {
                                     c.audio_settings.backend,
                                 ) {
                                     let _ = c.graph.configure_session(&spec);
-                                    self.apply_configuration =
-                                        Some((c.audio_settings.clone(), c.latency_profile));
-                                    self.apply = true;
                                 }
-                                // Known divergence: managed automatic startup
-                                // does not retry after an unusable catalog;
-                                // the legacy driver retries every second.
+                                // Fresh startup always applies the candidate graph:
+                                // WASAPI defaults bind when available, otherwise
+                                // unbound IO runs on the virtual clock without
+                                // choosing arbitrary devices or ASIO drivers.
+                                self.apply_configuration =
+                                    Some((c.audio_settings.clone(), c.latency_profile));
+                                self.apply = true;
                             }
                             if self.automatic_resume {
                                 self.automatic_resume = false;

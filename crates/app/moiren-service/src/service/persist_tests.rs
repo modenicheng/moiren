@@ -1954,26 +1954,49 @@ fn v2_exports_round_trip_sparse_graph_bindings_and_explicit_engine_resources() {
         NodeKind::Source
     );
     prep.revision = 1;
-    assert!(
-        prep.configured_engine_project(
+    let mut faults = Vec::new();
+    let unbound_engine = prep
+        .configured_engine_project_with_faults(
             256,
             &AudioSettings::default(),
             AudioLatencyProfile::default(),
+            &mut faults,
         )
-        .is_err()
-    );
+        .expect("unbound Sink prepares with a non-fatal fault");
+    let sink = prep
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    assert!(matches!(
+        &unbound_engine.nodes[&sink],
+        moiren_engine::host::NodeConfig::Output(config)
+            if matches!(
+                &config.target,
+                moiren_engine::node::OutputTarget::Software { name }
+                    if name == moiren_engine::node::UNBOUND_SOFTWARE_NAME
+            )
+    ));
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0].subject, GraphSubject::Node(sink));
+    assert_eq!(faults[0].cause, fault_causes::SINK_UNBOUND);
     prep.nodes
         .iter_mut()
-        .find(|state| prep.graph.get_node(state.id).unwrap().kind() == NodeKind::Sink)
+        .find(|state| state.id == sink)
         .unwrap()
         .output_endpoint_id = Some("physical output".into());
+    let mut faults = Vec::new();
     let engine = prep
-        .configured_engine_project(
+        .configured_engine_project_with_faults(
             256,
             &AudioSettings::default(),
             AudioLatencyProfile::default(),
+            &mut faults,
         )
         .unwrap();
+    assert!(faults.is_empty());
     assert!(
         matches!(&engine.nodes[&source], moiren_engine::host::NodeConfig::Input(config)
         if matches!(config.source, moiren_engine::node::InputSource::VirtualPlayback { endpoint_id } if endpoint_id == document.exports[0].endpoint_id))

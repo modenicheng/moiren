@@ -47,7 +47,7 @@ impl ServiceGraph {
         {
             self.snapshot.last_error = None;
             self.snapshot.faults.retain(|fault| {
-                crate::service::fault_causes::is_plugin_preparation_cause(&fault.cause)
+                crate::service::fault_causes::is_nonfatal_preparation_cause(&fault.cause)
                     || fault.cause == crate::service::fault_causes::PLUGIN_INIT_FAILED
             });
             changed = true;

@@ -3222,7 +3222,8 @@ fn fault_projection_points_at_nodes_and_route_endpoints() {
 
 #[test]
 fn preparation_failures_name_the_node_they_came_from() {
-    use crate::service::{AudioLatencyProfile, AudioSettings};
+    use crate::service::{AudioLatencyProfile, AudioSettings, fault_causes};
+    use moiren_engine::{host::NodeConfig, node::OutputTarget};
     let mut service = ServiceGraph::default();
     let sink = service
         .snapshot()
@@ -3232,22 +3233,33 @@ fn preparation_failures_name_the_node_they_came_from() {
         .find(|node| node.kind() == NodeKind::Sink)
         .unwrap()
         .id();
-    // The default session starts without a bound output device; the failure
-    // must point at the Sink node so the fault lands on its card and strip
-    // instead of the status bar.
-    let failure = service
+    // The default session starts without a bound output device: it prepares
+    // with the unbound software sink and records a non-fatal fault on the
+    // Sink node so the hint lands on its card and strip instead of blocking
+    // startup.
+    let mut faults = Vec::new();
+    let project = service
         .preparation()
-        .configured_engine_project(
+        .configured_engine_project_with_faults(
             256,
             &AudioSettings::default(),
             AudioLatencyProfile::default(),
+            &mut faults,
         )
-        .unwrap_err();
-    assert_eq!(failure.node, Some(sink));
-    assert_eq!(
-        failure.cause,
-        "The Sink node is not bound to an output device"
-    );
+        .expect("unbound default Sink prepares cleanly");
+    assert!(matches!(
+        &project.nodes[&sink],
+        NodeConfig::Output(output)
+            if matches!(
+                &output.target,
+                OutputTarget::Software { name }
+                    if name == moiren_engine::node::UNBOUND_SOFTWARE_NAME
+            )
+    ));
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0].subject, GraphSubject::Node(sink));
+    assert_eq!(faults[0].cause, fault_causes::SINK_UNBOUND);
+    assert!(faults[0].hint.is_some());
 
     // Binding the output clears the objection.
     service
@@ -3256,16 +3268,104 @@ fn preparation_failures_name_the_node_they_came_from() {
             endpoint_id: "render".into(),
         })
         .unwrap();
+    let mut faults = Vec::new();
     assert!(
         service
             .preparation()
-            .configured_engine_project(
+            .configured_engine_project_with_faults(
                 256,
                 &AudioSettings::default(),
-                AudioLatencyProfile::default()
+                AudioLatencyProfile::default(),
+                &mut faults,
             )
             .is_ok()
     );
+    assert!(faults.is_empty());
+
+    // A genuinely invalid binding (duplicate physical device) still fails
+    // hard and names the offending node.
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Sink,
+            channels: 2,
+        })
+        .unwrap();
+    let second_sink = service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    service
+        .edit(GraphEdit::BindOutput {
+            node: second_sink,
+            endpoint_id: "render".into(),
+        })
+        .unwrap();
+    let failure = service
+        .preparation()
+        .configured_engine_project(
+            256,
+            &AudioSettings::default(),
+            AudioLatencyProfile::default(),
+        )
+        .unwrap_err();
+    assert_eq!(failure.node, Some(second_sink));
+    assert_eq!(
+        failure.cause,
+        "Multiple Sink nodes are bound to the same device"
+    );
+}
+
+#[test]
+fn clock_master_and_managed_session_spec_skip_unbound_sinks_and_sources() {
+    let mut service = ServiceGraph::default();
+    let (source, _, _, sink) = ids(&service);
+    let snapshot = service.snapshot();
+    assert_eq!(
+        clock_master(&snapshot.graph, &snapshot.nodes, &snapshot.exports),
+        None
+    );
+    assert_eq!(service.managed_session_spec(None).unwrap(), None);
+
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Sink,
+            channels: 2,
+        })
+        .unwrap();
+    let second_sink = service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    service
+        .edit(GraphEdit::BindOutput {
+            node: second_sink,
+            endpoint_id: "render".into(),
+        })
+        .unwrap();
+    let snapshot = service.snapshot();
+    assert_eq!(
+        clock_master(&snapshot.graph, &snapshot.nodes, &snapshot.exports),
+        Some(second_sink)
+    );
+    assert_eq!(service.managed_session_spec(None).unwrap(), None);
+
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "primary-render".into(),
+        })
+        .unwrap();
+    assert!(service.managed_session_spec(None).unwrap().is_some());
+    service.edit(GraphEdit::ClearBinding(source)).unwrap();
+    assert_eq!(service.managed_session_spec(None).unwrap(), None);
 }
 
 /// The light revision accessors mirror the snapshot fields they replace, so

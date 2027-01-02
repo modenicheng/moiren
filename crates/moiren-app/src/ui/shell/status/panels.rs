@@ -303,7 +303,7 @@ fn clock(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
         SessionPhase::Starting | SessionPhase::Running | SessionPhase::Stopping
     );
     let graph = &snapshot.graph;
-    match crate::service::clock_master(&graph.graph, &graph.exports) {
+    match crate::service::clock_master(&graph.graph, &graph.nodes, &graph.exports) {
         Some(node) => rows.push(clock_row(
             t!("Master output"),
             theme::signal::INPUT,

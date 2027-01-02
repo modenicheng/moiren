@@ -1,6 +1,7 @@
 //! Clock selection and native admission are independent of virtual IO intent.
 use super::*;
 use moiren_engine::host::UnsupportedKind;
+use moiren_engine::node::UNBOUND_SOFTWARE_NAME;
 
 /// Admission checks that run before endpoints are resolved. Returns the
 /// processing rate; endpoint settings and the effective clock are handled separately.
@@ -20,6 +21,12 @@ pub(super) fn validate(request: &PrepareRequest<'_>) -> Result<u32, BackendError
                         "inputs must follow the output master",
                     ));
                 }
+                if matches!(
+                    &input.source,
+                    InputSource::Software { name } if name == UNBOUND_SOFTWARE_NAME
+                ) {
+                    continue;
+                }
                 (
                     input.channels,
                     input.device,
@@ -30,9 +37,18 @@ pub(super) fn validate(request: &PrepareRequest<'_>) -> Result<u32, BackendError
                 )
             }
             NodeConfig::Output(output) => {
-                let virtual_id = match output.target {
-                    OutputTarget::VirtualMicrophone { endpoint_id } => Some(endpoint_id),
+                let virtual_id = match &output.target {
+                    OutputTarget::VirtualMicrophone { endpoint_id } => Some(*endpoint_id),
                     OutputTarget::Physical(_) => None,
+                    OutputTarget::Software { name } if name == UNBOUND_SOFTWARE_NAME => {
+                        if output.device.clock_role != ClockRole::Follower {
+                            return Err(unsupported(
+                                UnsupportedKind::InvalidRequest,
+                                "unbound outputs must follow the project clock",
+                            ));
+                        }
+                        continue;
+                    }
                     _ => {
                         return Err(unsupported(
                             UnsupportedKind::InvalidRequest,

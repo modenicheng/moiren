@@ -231,6 +231,20 @@ fn usbip_export_can_close_and_reopen_while_an_invalid_candidate_keeps_the_old_gr
         kind: NodeKind::Sink,
         channels: 2,
     }));
+    let duplicate_sink = rig
+        .c
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: duplicate_sink,
+        endpoint_id: "output".into(),
+    }));
     playback.enabled = false;
     rig.request(AppRequest::EditGraph(GraphEdit::SetExports(vec![
         playback.clone(),
@@ -831,8 +845,22 @@ fn invalid_graph_with_missing_export_adapter_keeps_the_active_revision() {
     let active = rig.c.graph.snapshot_ref().active_revision;
     let generation = rig.c.core.generation();
     rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
-        kind: NodeKind::Source,
+        kind: NodeKind::Sink,
         channels: 2,
+    }));
+    let duplicate_sink = rig
+        .c
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: duplicate_sink,
+        endpoint_id: "output".into(),
     }));
     rig.request(AppRequest::ApplyGraph);
     rig.tick();
@@ -861,9 +889,24 @@ fn invalid_export_candidate_keeps_the_confirmed_admission_before_commit() {
             .count()
     };
     let before = gate_calls();
-    rig.request(AppRequest::EditGraph(GraphEdit::ClearBinding(
-        rig.node(NodeKind::Sink),
-    )));
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Sink,
+        channels: 2,
+    }));
+    let duplicate_sink = rig
+        .c
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: duplicate_sink,
+        endpoint_id: "output".into(),
+    }));
     rig.request(AppRequest::ApplyGraph);
     assert_eq!(
         adapter.revision.load(Ordering::Acquire),
@@ -895,11 +938,26 @@ fn invalid_start_candidate_keeps_the_confirmed_export_admission() {
     rig.wait(|r| r.c.exports.statuses(&r.c.graph.snapshot())[0].gate_open);
     let active = rig.c.graph.snapshot().active_revision;
     let revision = adapter.revision.load(Ordering::Acquire);
-    // Start configures only the primary IO pair. This additional unbound sink
-    // is legal editable topology but cannot be prepared as an Engine project.
+    // Start configures only the primary IO pair. A second sink bound to the
+    // same physical output device is legal editable topology but cannot be
+    // prepared as an Engine project.
     rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
         kind: NodeKind::Sink,
         channels: 2,
+    }));
+    let duplicate_sink = rig
+        .c
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: duplicate_sink,
+        endpoint_id: "output".into(),
     }));
     rig.request(AppRequest::Start(SessionSpec {
         source: InputSelection::Tone {
@@ -921,7 +979,7 @@ fn invalid_start_candidate_keeps_the_confirmed_export_admission() {
 }
 
 #[test]
-fn asio_automatic_startup_stays_idle_until_a_driver_is_explicitly_bound() {
+fn asio_automatic_startup_runs_unbound_graph_until_a_driver_is_explicitly_bound() {
     let mut rig = Rig::new();
     rig.c.audio_settings.backend = AudioBackend::Asio;
     rig.driver.automatic_startup = true;
@@ -954,19 +1012,23 @@ fn asio_automatic_startup_stays_idle_until_a_driver_is_explicitly_bound() {
         .try_reserve()
         .unwrap()
         .send_or_dispose(Completion::Catalog(Ok(catalog)), drop);
-    rig.tick();
-    assert!(rig.driver.owner.is_none());
+    rig.wait(|rig| rig.c.core.phase() == SessionPhase::Running);
     assert!(!rig.driver.automatic_startup);
-    assert_eq!(rig.c.core.phase(), SessionPhase::Idle);
-    assert_eq!(rig.state.prepares.load(Ordering::SeqCst), 0);
+    assert!(rig.driver.owner.is_some());
+    assert!(rig.c.core.desired().is_none());
+    let sink = rig.node(NodeKind::Sink);
+    let snapshot = rig.c.graph.snapshot();
     assert!(
-        rig.c
-            .graph
-            .snapshot()
+        snapshot
             .nodes
             .iter()
             .all(|node| node.output_endpoint_id.is_none())
     );
+    assert!(snapshot.last_error.is_none());
+    assert_eq!(snapshot.active_revision, Some(snapshot.candidate_revision));
+    assert!(snapshot.faults.iter().any(|fault| {
+        fault.subject == GraphSubject::Node(sink) && fault.cause == fault_causes::SINK_UNBOUND
+    }));
     rig.request(AppRequest::EditGraph(GraphEdit::BindSource {
         node: rig.node(NodeKind::Source),
         source: InputSelection::Physical {
@@ -974,16 +1036,19 @@ fn asio_automatic_startup_stays_idle_until_a_driver_is_explicitly_bound() {
         },
     }));
     rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
-        node: rig.node(NodeKind::Sink),
+        node: sink,
         endpoint_id: "asio:{second}".into(),
     }));
     rig.request(AppRequest::ApplyGraph);
-    rig.wait(|rig| rig.c.core.phase() == SessionPhase::Running);
-    assert_eq!(rig.state.starts.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        rig.c.core.desired().unwrap().output_endpoint_id,
-        "asio:{second}"
-    );
+    rig.wait(|rig| {
+        rig.c.core.phase() == SessionPhase::Running
+            && rig
+                .c
+                .core
+                .desired()
+                .is_some_and(|spec| spec.output_endpoint_id == "asio:{second}")
+    });
+    assert!(rig.c.graph.snapshot_ref().faults.is_empty());
 }
 
 #[test]
@@ -1695,7 +1760,10 @@ fn clearing_the_primary_source_binding_fails_on_the_node_and_repairs_cleanly() {
     // The always-on session keeps running: the rejection lands on the node
     // it names instead of stopping audio.
     rig.wait(|r| {
-        r.c.core.phase() == SessionPhase::Running && !r.c.graph.snapshot().faults.is_empty()
+        let graph = r.c.graph.snapshot();
+        r.c.core.phase() == SessionPhase::Running
+            && graph.active_revision == Some(graph.candidate_revision)
+            && !graph.faults.is_empty()
     });
     let snapshot = rig.c.graph.snapshot();
     assert!(
@@ -1722,7 +1790,11 @@ fn clearing_the_primary_source_binding_fails_on_the_node_and_repairs_cleanly() {
     }));
     rig.wait(|r| r.c.graph.snapshot().faults.is_empty());
     rig.request(AppRequest::ApplyGraph);
-    rig.wait(|r| r.c.core.phase() == SessionPhase::Running);
+    rig.wait(|r| {
+        let graph = r.c.graph.snapshot();
+        r.c.core.phase() == SessionPhase::Running
+            && graph.active_revision == Some(graph.candidate_revision)
+    });
 }
 
 #[test]
@@ -3028,20 +3100,7 @@ fn undo_restored_candidates_rebuild_after_the_debounce() {
 #[test]
 fn auto_apply_reopens_a_failed_session_once_the_fault_is_repaired() {
     let mut rig = Rig::new();
-    // No owner and an unbound default graph: the automatic apply fails on
-    // the nodes instead of opening a host.
-    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
-        kind: NodeKind::Bus,
-        channels: 2,
-    }));
-    let deadline = Instant::now() + Duration::from_millis(400);
-    while Instant::now() < deadline {
-        rig.tick();
-    }
-    rig.wait(|r| r.c.core.phase() == SessionPhase::Failed);
-    assert!(rig.driver.owner.is_none());
-    // Repairing the bindings is itself a structural edit: the always-on
-    // auto-apply re-opens the session without an explicit request.
+    let sink = rig.node(NodeKind::Sink);
     rig.request(AppRequest::EditGraph(GraphEdit::BindSource {
         node: rig.node(NodeKind::Source),
         source: InputSelection::Tone {
@@ -3049,8 +3108,40 @@ fn auto_apply_reopens_a_failed_session_once_the_fault_is_repaired() {
         },
     }));
     rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
-        node: rig.node(NodeKind::Sink),
+        node: sink,
         endpoint_id: "output".into(),
+    }));
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Sink,
+        channels: 2,
+    }));
+    let duplicate_sink = rig
+        .c
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: duplicate_sink,
+        endpoint_id: "output".into(),
+    }));
+    // No owner and a duplicate physical output binding: the automatic apply
+    // fails on the offending node instead of opening a host.
+    let deadline = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < deadline {
+        rig.tick();
+    }
+    rig.wait(|r| r.c.core.phase() == SessionPhase::Failed);
+    assert!(rig.driver.owner.is_none());
+    // Repairing the duplicate binding is itself a structural edit: the
+    // always-on auto-apply re-opens the session without an explicit request.
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: duplicate_sink,
+        endpoint_id: "output-2".into(),
     }));
     rig.wait(|r| r.c.core.phase() == SessionPhase::Running);
     assert!(rig.driver.owner.is_some());
@@ -3187,6 +3278,136 @@ fn automatic_startup_uses_catalog_defaults_once_and_catalog_refreshes_do_not_res
     assert_eq!(rig.c.core.generation(), generation);
     assert!(rig.c.core.desired().is_some());
     assert_eq!(rig.state.starts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn automatic_startup_starts_graph_when_no_default_output_is_available() {
+    let catalog = Arc::new(FakeCatalog::filled());
+    catalog.empty.store(true, Ordering::SeqCst);
+    let mut rig = catalog_rig(catalog, true);
+    let sink = rig.node(NodeKind::Sink);
+    rig.tick();
+    rig.wait(|r| r.c.core.phase() == SessionPhase::Running && settled(r));
+    let snapshot = rig.c.graph.snapshot();
+    assert!(snapshot.last_error.is_none());
+    assert!(rig.c.core.desired().is_none());
+    assert!(snapshot.faults.iter().any(|fault| {
+        fault.subject == GraphSubject::Node(sink) && fault.cause == fault_causes::SINK_UNBOUND
+    }));
+
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: sink,
+        endpoint_id: "output".into(),
+    }));
+    rig.wait(|r| r.c.core.phase() == SessionPhase::Running && settled(r));
+    assert!(rig.c.graph.snapshot_ref().faults.is_empty());
+}
+
+#[test]
+fn automatic_resume_starts_restored_project_with_unbound_output() {
+    let document = restored_document(|graph| {
+        let source = graph
+            .snapshot()
+            .node_of_kind(NodeKind::Source)
+            .unwrap()
+            .0
+            .id();
+        let sink = graph
+            .snapshot()
+            .node_of_kind(NodeKind::Sink)
+            .unwrap()
+            .0
+            .id();
+        graph.edit(GraphEdit::ClearBinding(source)).unwrap();
+        graph.edit(GraphEdit::ClearBinding(sink)).unwrap();
+    });
+    let mut rig = resume_rig(Arc::new(FakeCatalog::filled()), document);
+    let source = rig.node(NodeKind::Source);
+    let sink = rig.node(NodeKind::Sink);
+    rig.tick();
+    rig.wait(|r| r.c.core.phase() == SessionPhase::Running && settled(r));
+    let snapshot = rig.c.graph.snapshot();
+    assert!(snapshot.last_error.is_none());
+    assert!(snapshot.faults.iter().any(|fault| {
+        fault.subject == GraphSubject::Node(source) && fault.cause == fault_causes::SOURCE_UNBOUND
+    }));
+    assert!(snapshot.faults.iter().any(|fault| {
+        fault.subject == GraphSubject::Node(sink) && fault.cause == fault_causes::SINK_UNBOUND
+    }));
+
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: sink,
+        endpoint_id: "output".into(),
+    }));
+    rig.wait(|r| {
+        let snapshot = r.c.graph.snapshot_ref();
+        r.c.core.phase() == SessionPhase::Running
+            && settled(r)
+            && !snapshot.faults.iter().any(|fault| {
+                fault.subject == GraphSubject::Node(sink)
+                    && fault.cause == fault_causes::SINK_UNBOUND
+            })
+            && snapshot.faults.iter().any(|fault| {
+                fault.subject == GraphSubject::Node(source)
+                    && fault.cause == fault_causes::SOURCE_UNBOUND
+            })
+    });
+}
+
+#[test]
+fn startup_with_unbound_and_bound_outputs_runs_with_bound_sink_as_clock_master() {
+    let document = restored_document(|graph| {
+        let primary_sink = graph
+            .snapshot()
+            .node_of_kind(NodeKind::Sink)
+            .unwrap()
+            .0
+            .id();
+        graph.edit(GraphEdit::ClearBinding(primary_sink)).unwrap();
+        graph
+            .edit(GraphEdit::AddNode {
+                kind: NodeKind::Sink,
+                channels: 2,
+            })
+            .unwrap();
+        let secondary_sink = graph
+            .snapshot()
+            .graph
+            .nodes()
+            .iter()
+            .rfind(|node| node.kind() == NodeKind::Sink)
+            .unwrap()
+            .id();
+        graph
+            .edit(GraphEdit::BindOutput {
+                node: secondary_sink,
+                endpoint_id: "output".into(),
+            })
+            .unwrap();
+    });
+    let mut rig = resume_rig(Arc::new(FakeCatalog::filled()), document);
+    let primary_sink = rig.node(NodeKind::Sink);
+    let secondary_sink = rig
+        .c
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    rig.tick();
+    rig.wait(|r| r.c.core.phase() == SessionPhase::Running && settled(r));
+    let snapshot = rig.c.graph.snapshot();
+    assert!(snapshot.last_error.is_none());
+    assert_eq!(
+        clock_master(&snapshot.graph, &snapshot.nodes, &snapshot.exports),
+        Some(secondary_sink)
+    );
+    assert_eq!(snapshot.faults.len(), 1);
+    assert_eq!(snapshot.faults[0].subject, GraphSubject::Node(primary_sink));
+    assert_eq!(snapshot.faults[0].cause, fault_causes::SINK_UNBOUND);
 }
 
 #[test]

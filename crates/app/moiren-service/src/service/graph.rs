@@ -740,18 +740,18 @@ impl ServiceGraph {
         }
         fresh
     }
-    pub(super) fn replace_plugin_preparation_faults(&mut self, faults: Vec<GraphFault>) {
-        use super::fault_causes::is_plugin_preparation_cause;
+    pub(super) fn replace_preparation_faults(&mut self, faults: Vec<GraphFault>) {
+        use super::fault_causes::is_nonfatal_preparation_cause;
         if self
             .snapshot
             .faults
             .iter()
-            .filter(|fault| is_plugin_preparation_cause(&fault.cause))
+            .filter(|fault| is_nonfatal_preparation_cause(&fault.cause))
             .eq(&faults)
         {
             return;
         }
-        self.retain_faults(|fault| !is_plugin_preparation_cause(&fault.cause));
+        self.retain_faults(|fault| !is_nonfatal_preparation_cause(&fault.cause));
         if !faults.is_empty() {
             self.snapshot.faults.extend(faults);
             self.bump();
@@ -818,12 +818,25 @@ impl ServiceGraph {
     ) -> Result<Option<SessionSpec>, String> {
         let prep = self.preparation();
         let (source, output) = prep.primary_io_nodes()?;
-        if clock_master(&prep.graph, &prep.exports).is_none() {
+        if clock_master(&prep.graph, &prep.nodes, &prep.exports).is_none() {
             return Ok(None);
         }
         let (Some(source), Some(output)) = (source, output) else {
             return Ok(None);
         };
+        if self
+            .snapshot
+            .node(source)
+            .and_then(|s| s.source.as_ref())
+            .is_none()
+            || self
+                .snapshot
+                .node(output)
+                .and_then(|s| s.output_endpoint_id.as_ref())
+                .is_none()
+        {
+            return Ok(None);
+        }
         if prep
             .exports
             .iter()
