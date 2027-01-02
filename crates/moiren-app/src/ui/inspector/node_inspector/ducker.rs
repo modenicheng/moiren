@@ -27,7 +27,7 @@ fn detector(level: Option<f32>, threshold: f64) -> Div {
                 .relative()
                 .w_full()
                 .h(px(theme::SPACE_1_5))
-                .bg(theme::border::STRONG)
+                .bg(theme::meter::TRACK)
                 .when_some(level, |track, amplitude| {
                     track.child(
                         div()

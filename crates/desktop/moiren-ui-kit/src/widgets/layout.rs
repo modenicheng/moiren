@@ -523,6 +523,12 @@ pub struct PopoverSurface {
 }
 
 impl PopoverSurface {
+    /// Default `(padding, gap)` in px used by [`PopoverSurface::menu`], exposed
+    /// so callers estimating box height before paint stay aligned with the kit.
+    pub const fn menu_metrics() -> (f32, f32) {
+        (theme::SPACE_1, theme::SPACE_0_5)
+    }
+
     pub fn panel(id: impl Into<ElementId>) -> Self {
         Self::new(id, PopoverKind::Panel)
     }

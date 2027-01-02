@@ -1285,12 +1285,13 @@ fn pop_row(
         .h(px(POPOVER_ROW_H))
         .px(px(10.))
         .text_role(theme::TextRole::Label)
-        .text_color(if connected {
+        .text_color(if disabled {
+            theme::fg::DISABLED
+        } else if connected {
             theme::fg::PRIMARY
         } else {
             theme::fg::SECONDARY
         })
-        .when(disabled, |row| row.opacity(0.4))
         .when(!disabled, |row| {
             row.cursor_pointer()
                 .hover(|style| style.bg(theme::surface::HOVER))
@@ -1306,12 +1307,16 @@ fn pop_row(
                 .justify_center()
                 .rounded(px(2.))
                 .border_1()
-                .border_color(if connected {
+                .border_color(if disabled {
+                    theme::border::DEFAULT
+                } else if connected {
                     theme::accent::DEFAULT
                 } else {
                     theme::border::STRONG
                 })
-                .bg(if connected {
+                .bg(if disabled {
+                    theme::surface::DISABLED
+                } else if connected {
                     theme::accent::DEFAULT
                 } else {
                     theme::surface::CANVAS

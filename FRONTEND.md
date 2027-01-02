@@ -233,7 +233,7 @@ Figma 的公共变量分为以下集合：
 | Peak Zone（代码专有） | `#000000 @ 0.45` | `meter::PEAK_ZONE` |
 | 卡片 / 检查器增益衰减条 | `meter/reduction`：`#fbbf24` | `meter::REDUCTION` |
 | 侧链电平 | `meter/sidechain`：`#a3e635` | `meter::SIDECHAIN` |
-| 电平轨道底（代码专有） | `#1b2028` | `meter::TRACK` |
+| 电平轨道底（代码专有） | `#090b0f` | `meter::TRACK` |
 
 独立调色板：与 `status/danger #f87171` 明确分离，电平表 / Clip 灯 / 红区 / 衰减条 / Peak Zone 一律取 `meter/*`。
 

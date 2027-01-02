@@ -51,7 +51,7 @@ pub(crate) fn balance(
         return div()
             .id(SharedString::from(format!("balance-{id:?}")))
             .flex_none()
-            .h(px(40.))
+            .h(px(48.))
             .into_any_element();
     }
     let value = entry.mixer.balance.clamp(-1., 1.);
@@ -71,8 +71,9 @@ pub(crate) fn balance(
         .flex()
         .flex_col()
         .flex_none()
-        .h(px(40.))
+        .h(px(48.))
         .px(px(theme::SPACE_2))
+        .pt(px(theme::SPACE_2))
         .gap(px(theme::SPACE_0_5))
         .child(
             div()
@@ -159,9 +160,9 @@ pub(crate) fn balance(
                         .absolute()
                         .left(relative(position))
                         .top(px(1.))
+                        .bottom(px(1.))
                         .ml(px(-2.))
                         .w(px(4.))
-                        .h(px(14.))
                         .bg(theme::signal::INPUT),
                 )
                 .tooltip(|window, cx| {

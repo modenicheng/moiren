@@ -1,6 +1,7 @@
 //! The session popover: the project identity, the save/open actions, and
 //! the recent-projects quick switch.
 use super::*;
+use crate::ui::widgets::layout::NoticeBlock;
 use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
 use controls::*;
 use moiren_i18n::t;
@@ -63,29 +64,38 @@ pub(in crate::ui::shell) fn menu(shell: &StudioShell, cx: &Context<StudioShell>)
                 .unwrap_or_else(|| path.display().to_string());
             let is_current = current.as_ref() == Some(path);
             surface = surface.child(
-                button(SharedString::from(format!("recent-project-{index}")), name)
-                    .full_width()
-                    .justify_start()
-                    .variant(ButtonVariant::Ghost)
-                    .disabled(save_pending || is_current)
-                    .on_click({
-                        let this = this.clone();
-                        let path = path.clone();
-                        move |_, _, cx| {
-                            this.update(cx, |s, cx| s.open_recent_project(path.clone(), cx))
+                ActionButton::menu_item(
+                    SharedString::from(format!("recent-project-{index}")),
+                    name,
+                    Some(is_current),
+                )
+                .disabled(save_pending)
+                .on_click({
+                    let this = this.clone();
+                    let path = path.clone();
+                    move |_, _, cx| {
+                        if !is_current {
+                            this.update(cx, |s, cx| s.open_recent_project(path.clone(), cx));
                         }
-                    }),
+                    }
+                }),
             );
         }
     }
     let surface = surface
         .when_some(shell.project_io.message.clone(), |surface, message| {
             let text = message_text(&message);
+            let notice = match message {
+                ProjectMessage::Saved | ProjectMessage::Opened | ProjectMessage::LoadRequested => {
+                    NoticeBlock::info().body(text.clone())
+                }
+                _ => NoticeBlock::danger().body(text.clone()),
+            };
             surface.child(
                 div()
                     .id("project-status-message")
-                    .aria_label(text.clone())
-                    .child(label(text))
+                    .aria_label(text)
+                    .child(notice)
                     .gpui_test_observe(),
             )
         })

@@ -123,7 +123,7 @@ fn toggle_button(
         },
     )
     .trailing_icon(ActionIcon::ChevronDown)
-    .choice(open)
+    .quiet_choice(open)
     .on_click(move |_, _, cx| {
         this.update(cx, |shell, cx| {
             shell.settings.licenses.toggle(document);

@@ -60,7 +60,7 @@ pub(crate) fn overlay(
                 div()
                     .h(px(theme::HAIRLINE_W))
                     .w_full()
-                    .bg(theme::border::DEFAULT)
+                    .bg(theme::border::HAIRLINE)
                     .into_any_element(),
             );
             rows.extend(action_rows(this.clone(), node));

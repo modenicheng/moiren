@@ -31,13 +31,6 @@ pub(crate) struct ValueMenu {
 }
 
 const MENU_WIDTH: f32 = 240.;
-/// Gap between item rows; row height itself comes from the button metrics
-/// so the menu box math always matches what the items actually paint. The
-/// kit menu face's own gap, restated here for the height estimate.
-const ITEM_GAP: f32 = 2.;
-/// The kit menu face's padding, for the height and clamp estimates the
-/// placement makes before the face renders.
-const MENU_PADDING: f32 = theme::SPACE_1;
 
 struct MenuItem {
     title: String,
@@ -114,9 +107,10 @@ pub(crate) fn menu_overlay(
     let this = cx.entity();
     let viewport = window.viewport_size();
     let item = ControlSize::Small.metrics().height;
-    let height = (items.len() as f32 * (item + ITEM_GAP) - ITEM_GAP + MENU_PADDING * 2.)
+    let (menu_padding, item_gap) = PopoverSurface::menu_metrics();
+    let height = (items.len() as f32 * (item + item_gap) - item_gap + menu_padding * 2.)
         .min(f32::from(viewport.height) - 48.)
-        .max(item * 3. + MENU_PADDING * 2.);
+        .max(item * 3. + menu_padding * 2.);
     let width = MENU_WIDTH.min(f32::from(viewport.width) - 2. * theme::POPOVER_VIEWPORT_MARGIN);
     let left = clamped_left(f32::from(menu.at.x), width, viewport);
     let top = f32::from(menu.at.y)

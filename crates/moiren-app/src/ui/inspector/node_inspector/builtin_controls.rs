@@ -13,6 +13,7 @@ use moiren_engine::{meter::MeterSettings, processor::ChannelMapperSettings};
 use crate::ui::inspector::dials::{
     DELAY_DIALS, Dial, EXPANDER_DIALS, GATE_DIALS, LIMITER_DIALS, dial_bank,
 };
+use moiren_ui_kit::widgets::segmented::{Segment, SegmentedControl};
 
 const MAX_MATRIX_EDITOR_CHANNELS: usize = 8;
 
@@ -201,20 +202,30 @@ fn channel_mapper_controls(
         .child(label(t!("Static routing is prepared before audio starts.")));
     let input_channels = node.inputs().first().map_or(0, |port| port.channels());
     let output_channels = node.channels();
+    let mut mode_group = SegmentedControl::new("channel-map-mode");
     if input_channels == 2 && output_channels == 2 {
-        view = view.child(
-            button("channel-map-swap", t!("Swap L/R")).on_click(edit_if_some(
-                cx.entity(),
-                channel_map_swap_edit(id, settings),
-            )),
+        let swap_edit = channel_map_swap_edit(id, settings);
+        let selected = swap_edit.is_none();
+        mode_group = mode_group.item(
+            Segment::new(
+                t!("Swap L/R"),
+                selected,
+                edit_if_some(cx.entity(), swap_edit),
+            )
+            .id("channel-map-swap"),
         );
     }
-    view = view.child(
-        button("channel-map-identity", t!("Identity")).on_click(edit_if_some(
-            cx.entity(),
-            channel_map_identity_edit(id, settings),
-        )),
+    let identity_edit = channel_map_identity_edit(id, settings);
+    let identity_selected = identity_edit.is_none();
+    mode_group = mode_group.item(
+        Segment::new(
+            t!("Identity"),
+            identity_selected,
+            edit_if_some(cx.entity(), identity_edit),
+        )
+        .id("channel-map-identity"),
     );
+    view = view.child(mode_group);
     if input_channels <= MAX_MATRIX_EDITOR_CHANNELS && output_channels <= MAX_MATRIX_EDITOR_CHANNELS
     {
         let matrix = channel_mapper_matrix(settings, input_channels, output_channels);

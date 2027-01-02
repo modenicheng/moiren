@@ -29,7 +29,6 @@ pub(crate) struct LibraryPanel;
 #[derive(PartialEq)]
 pub(crate) struct LibraryKey {
     snapshot: PublishRef<crate::service::AppSnapshot>,
-    selected_node: Option<moiren_core::graph::NodeId>,
     pending_spawn: bool,
     compact: bool,
     width: f32,
@@ -50,7 +49,6 @@ pub(crate) struct LibraryKey {
 fn library_key(shell: &StudioShell, cx: &App) -> LibraryKey {
     LibraryKey {
         snapshot: PublishRef::new(std::sync::Arc::clone(&shell.state.read(cx).snapshot)),
-        selected_node: shell.selection.node,
         pending_spawn: shell.graph_view.pending_node_spawn.is_some(),
         compact: shell.chrome.compact,
         width: shell.library.width,
@@ -171,6 +169,7 @@ pub(crate) struct LibraryState {
     pub(crate) show_unsupported: bool,
     pub(crate) replace_target: Option<moiren_core::graph::NodeId>,
     pub(crate) plugin_scroll: UniformListScrollHandle,
+    pub(crate) panel_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
 }
 
 struct LibraryResize;
@@ -233,33 +232,45 @@ pub(crate) fn library_host(
             "library-panel-width",
             shell.chrome.sidebar_open,
             shell.library.width,
-            div()
-                .relative()
-                .size_full()
-                .child(
-                    shell
-                        .library
-                        .panel
-                        .clone()
-                        .cached(StyleRefinement::default().size_full())
-                        .into_any_element(),
-                )
-                .when(shell.library.tab == LibraryTab::Nodes, |d| {
-                    d.child(overlay_scrollbar(
-                        &shell.library.scroll,
-                        "scrollbar-node-library",
-                        ScrollbarAxis::Vertical,
-                    ))
-                })
-                .when(shell.library.tab == LibraryTab::Plugins, |d| {
-                    let base = shell.library.plugin_scroll.0.borrow().base_handle.clone();
-                    d.child(overlay_scrollbar(
-                        &base,
-                        "scrollbar-plugin-browser",
-                        ScrollbarAxis::Vertical,
-                    ))
-                })
-                .into_any_element(),
+            {
+                let panel_bounds = shell.library.panel_bounds.clone();
+                let measured = shell.library.panel_bounds.get();
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        canvas(
+                            move |bounds, _, _| panel_bounds.set(bounds),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(
+                        shell
+                            .library
+                            .panel
+                            .clone()
+                            .cached(StyleRefinement::default().size_full())
+                            .into_any_element(),
+                    )
+                    .when(shell.library.tab == LibraryTab::Nodes, |d| {
+                        d.child(library_scroll_overlay(
+                            measured,
+                            &shell.library.scroll,
+                            "scrollbar-node-library",
+                        ))
+                    })
+                    .when(shell.library.tab == LibraryTab::Plugins, |d| {
+                        let base = shell.library.plugin_scroll.0.borrow().base_handle.clone();
+                        d.child(library_scroll_overlay(
+                            measured,
+                            &base,
+                            "scrollbar-plugin-browser",
+                        ))
+                    })
+                    .into_any_element()
+            },
         ))
         .when(shell.chrome.sidebar_open, |host| {
             host.child(
@@ -304,6 +315,29 @@ pub(crate) fn library_host(
         ))
 }
 
+/// Pins a hoisted Library overlay scrollbar to the inner scroll container's
+/// measured vertical bounds while keeping it on the panel's right edge, so
+/// `Scrollbar::viewport_from_layout()` matches the real scrollable viewport.
+fn library_scroll_overlay(
+    panel: Bounds<Pixels>,
+    handle: &ScrollHandle,
+    id: &'static str,
+) -> AnyElement {
+    let sub = handle.bounds();
+    if panel.size.height > px(0.) && sub.size.height > px(0.) {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(sub.top() - panel.top())
+            .h(sub.size.height)
+            .child(overlay_scrollbar(handle, id, ScrollbarAxis::Vertical))
+            .into_any_element()
+    } else {
+        overlay_scrollbar(handle, id, ScrollbarAxis::Vertical).into_any_element()
+    }
+}
+
 pub(in crate::ui) enum Side {
     Left,
     Right,
@@ -338,9 +372,9 @@ pub(in crate::ui) fn edge_handle(
     this: Entity<StudioShell>,
     probe: Option<AnyElement>,
 ) -> impl IntoElement {
-    let (handle, icon) = match side {
+    let (pos, icon) = match side {
         Side::Left => (
-            div()
+            base::Button::new(id)
                 .right(px(-(HANDLE_WIDTH + 2.)))
                 .rounded_r(px(theme::RADIUS_MD)),
             if open {
@@ -350,7 +384,7 @@ pub(in crate::ui) fn edge_handle(
             },
         ),
         Side::Right => (
-            div()
+            base::Button::new(id)
                 .left(px(-(HANDLE_WIDTH + 2.)))
                 .rounded_l(px(theme::RADIUS_MD)),
             if open {
@@ -360,8 +394,7 @@ pub(in crate::ui) fn edge_handle(
             },
         ),
     };
-    handle
-        .id(id)
+    pos.aria_expanded(open)
         .absolute()
         .top(relative(0.5))
         .mt(px(-HANDLE_HEIGHT / 2.))
@@ -378,6 +411,7 @@ pub(in crate::ui) fn edge_handle(
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .hover(|style| style.bg(theme::surface::HOVER))
+        .focus_visible(|style| style.border_2().border_color(theme::border::FOCUS))
         .when_some(probe, |handle, probe| handle.child(probe))
         .child(
             component::Icon::default()
@@ -405,7 +439,6 @@ pub(in crate::ui) fn edge_handle(
                 cx.notify();
             });
         })
-        .gpui_test_observe()
 }
 
 #[cfg(all(test, feature = "gpui-test"))]

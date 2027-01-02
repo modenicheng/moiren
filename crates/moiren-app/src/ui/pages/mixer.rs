@@ -113,6 +113,12 @@ fn strip_body(
     // page's live column (see `strip_column`), which reads the same fault
     // projection every frame without a rebuild.
     let faulted = shell.state.read(cx).snapshot.graph.node_faulted(id);
+    let strip_tint = entry
+        .tint
+        .and_then(theme::node_tint)
+        .unwrap_or_else(|| node_kind_color(kind));
+    let footer_bg = theme::blend_opaque(strip_tint, theme::surface::PANEL, 0.88);
+    let (primary_ink, secondary_ink) = theme::contrasting_inks(footer_bg);
     let title = div()
         .id(SharedString::from(format!("strip-header-{id:?}")))
         .flex()
@@ -124,6 +130,7 @@ fn strip_body(
         // full bleed, off the spacing grid.
         .px(px(10.))
         .justify_center()
+        .bg(footer_bg)
         .border_t_1()
         .border_color(theme::border::DEFAULT)
         .cursor_grab()
@@ -137,8 +144,8 @@ fn strip_body(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(theme::TEXT_SM))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_role(theme::TextRole::LabelStrong)
+                        .text_color(primary_ink)
                         // Design 21 §2: user labels truncate on one line —
                         // ellipsis alone still wrapped long names.
                         .truncate()
@@ -150,20 +157,23 @@ fn strip_body(
             // The subtitle reads at `label()`'s own `Label` size (12 / 16,
             // audit 03 §3.3) and truncates on one line like the title above
             // it (U14): a long kind title must not wrap the row.
-            label(strip_subtitle(
-                shell
-                    .mixer
-                    .presentation
-                    .order
-                    .iter()
-                    .position(|node| *node == id)
-                    .unwrap_or(0)
-                    + 1,
-                kind,
-                channels,
-            ))
-            .min_w_0()
-            .truncate(),
+            div()
+                .text_role(theme::TextRole::Label)
+                .text_color(secondary_ink)
+                .min_w_0()
+                .truncate()
+                .child(strip_subtitle(
+                    shell
+                        .mixer
+                        .presentation
+                        .order
+                        .iter()
+                        .position(|node| *node == id)
+                        .unwrap_or(0)
+                        + 1,
+                    kind,
+                    channels,
+                )),
         )
         .on_mouse_down(MouseButton::Left, {
             let this = cx.entity();

@@ -281,12 +281,15 @@ _version: 2
 "Create one above; it starts unbound.":
   en: Create one above; it starts unbound.
   zh-CN: 在上方创建一个；初始为未绑定状态。
-"Type":
-  en: Type
-  zh-CN: 类型
-"Virtual speaker: other apps play into a Moiren input. Virtual microphone: a Moiren output feeds other apps. Choose this device on a Graph input/output node; each IO node belongs to one virtual device.":
-  en: "Virtual speaker: other apps play into a Moiren input. Virtual microphone: a Moiren output feeds other apps. Choose this device on a Graph input/output node; each IO node belongs to one virtual device."
-  zh-CN: 虚拟扬声器：其他应用把声音播放进 Moiren 的输入。虚拟麦克风：Moiren 的输出送给其他应用。在 Graph 的输入/输出节点上选择此设备；每个 IO 节点只属于一个虚拟设备。
+"Disabled":
+  en: Disabled
+  zh-CN: 已停用
+"Unbound":
+  en: Unbound
+  zh-CN: 未绑定
+"Create virtual speakers and microphones via usbip-win2, then bind them on Graph nodes.":
+  en: Create virtual speakers and microphones via usbip-win2, then bind them on Graph nodes.
+  zh-CN: 通过 usbip-win2 创建虚拟扬声器和虚拟麦克风，然后在节点图的输入/输出节点上绑定。
 "The clock overview groups every live stream by device. Start audio to see it.":
   en: The clock overview groups every live stream by device. Start audio to see it.
   zh-CN: 时钟总览按设备列出每条生效流。启动音频后即可查看。
@@ -368,15 +371,6 @@ _version: 2
 "No matching nodes":
   en: No matching nodes
   zh-CN: 没有匹配的节点
-"Session nodes · %{count}":
-  en: "Session nodes · %{count}"
-  zh-CN: "会话节点 · %{count}"
-"Drag a node onto the graph":
-  en: Drag a node onto the graph
-  zh-CN: 将节点拖到图中
-"Or click to add at the canvas center.":
-  en: Or click to add at the canvas center.
-  zh-CN: 或点击以在画布中心添加。
 "Select a node to inspect its properties.":
   en: Select a node to inspect its properties.
   zh-CN: 选择一个节点以查看其属性。
@@ -1930,9 +1924,9 @@ _version: 2
 "Performance":
   en: Performance
   zh-CN: 性能监控
-"Moiren's own threads, refreshed every second":
-  en: Moiren's own threads, refreshed every second
-  zh-CN: Moiren 自身线程，每 1 秒刷新
+"Last 60 s · 1 Hz":
+  en: Last 60 s · 1 Hz
+  zh-CN: 近 60 秒 · 1 Hz
 "Sampling…":
   en: Sampling…
   zh-CN: 采样中…
@@ -1966,15 +1960,15 @@ _version: 2
 "Moiren threads":
   en: Moiren threads
   zh-CN: Moiren 线程
-"Total CPU / last 60 s":
-  en: Total CPU / last 60 s
-  zh-CN: 总 CPU / 近 60 秒
+"System CPU":
+  en: System CPU
+  zh-CN: 系统 CPU
 "DSP load":
   en: DSP load
   zh-CN: DSP 负载
-"%{average} avg / %{peak} peak":
-  en: "%{average} avg / %{peak} peak"
-  zh-CN: "均值 %{average} / 峰值 %{peak}"
+"Peak %{peak}":
+  en: "Peak %{peak}"
+  zh-CN: "峰值 %{peak}"
 "Engine information":
   en: Engine information
   zh-CN: 引擎运行信息
@@ -2493,9 +2487,6 @@ _version: 2
 "Could not add this device to Windows. Retry on the Devices page.":
   en: Could not add this device to Windows. Retry on the Devices page.
   zh-CN: 无法将此设备添加到 Windows。请在设备页点「重试」。
-"Virtual devices use usbip-win2. Move applications between virtual inputs in Graph.":
-  en: Virtual devices use usbip-win2. Move applications between virtual inputs in Graph.
-  zh-CN: 虚拟设备使用 usbip-win2。可在节点图中将应用拖到其他虚拟输入。
 "Waiting for virtual playback device":
   en: Waiting for virtual playback device
   zh-CN: 正在等待虚拟播放设备

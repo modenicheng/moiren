@@ -6,7 +6,9 @@ pub(crate) use crate::ui::inspector::InspectorSection;
 use crate::ui::widgets::layout::SectionTitle;
 // The kit's pure-visual layout primitives, forwarded so every shell and
 // page module that already spreads `controls::*` reaches them by name.
-pub(crate) use crate::ui::widgets::layout::{PopoverSurface, PropertyRow, status_item_skin};
+pub(crate) use crate::ui::widgets::layout::{
+    ButtonGroupFrame, PopoverSurface, PropertyRow, status_item_skin,
+};
 
 /// A secondary label in the `Label` role: Inter 12 / 16, regular.
 pub(crate) fn label(text: impl Into<SharedString>) -> Div {
@@ -469,36 +471,71 @@ pub(crate) fn edit(
     }
 }
 
+/// One inspector section: a hairline rule over its muted `LabelStrong`
+/// caption, then the section's rows `SPACE_1_5` apart.
+pub(crate) fn inspector_group(id: &'static str, title: &str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .pt(px(theme::SPACE_1))
+        .gap(px(theme::SPACE_1_5))
+        .child(hairline())
+        .child(
+            div()
+                .id(id)
+                .gpui_test_observe()
+                .text_role(theme::TextRole::LabelStrong)
+                .text_color(theme::fg::MUTED)
+                .child(title.to_owned()),
+        )
+}
+
 pub(crate) fn stereo_controls(
     node: &crate::service::GraphNodeState,
     cx: &Context<StudioShell>,
 ) -> Div {
     use crate::service::GraphEdit;
-    div()
-        .flex()
-        .gap(px(theme::SPACE_1_5))
-        .child(
-            button("mix-mono", t!("Mono"))
-                .choice(node.mono)
-                .on_click(edit(
-                    cx.entity(),
-                    GraphEdit::SetMono {
-                        node: node.id,
-                        mono: !node.mono,
-                    },
-                )),
-        )
-        .child(
-            button("mix-swap", t!("Swap"))
-                .choice(node.swap)
-                .on_click(edit(
-                    cx.entity(),
-                    GraphEdit::SetSwap {
-                        node: node.id,
-                        swap: !node.swap,
-                    },
-                )),
-        )
+    div().w_full().child(
+        ButtonGroupFrame::new().child(
+            div()
+                .flex()
+                .w_full()
+                .h(px(ControlSize::Small.metrics().height))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        button("mix-mono", t!("Mono"))
+                            .group_cell()
+                            .choice(node.mono)
+                            .on_click(edit(
+                                cx.entity(),
+                                GraphEdit::SetMono {
+                                    node: node.id,
+                                    mono: !node.mono,
+                                },
+                            )),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .border_l_1()
+                        .border_color(theme::border::DEFAULT)
+                        .child(
+                            button("mix-swap", t!("Swap"))
+                                .group_cell()
+                                .choice(node.swap)
+                                .on_click(edit(
+                                    cx.entity(),
+                                    GraphEdit::SetSwap {
+                                        node: node.id,
+                                        swap: !node.swap,
+                                    },
+                                )),
+                        ),
+                ),
+        ),
+    )
 }
 
 #[cfg(all(test, feature = "gpui-test"))]

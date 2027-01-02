@@ -665,9 +665,202 @@ pub fn send_bar(
     .h(px(SEND_BAR_H * 2.))
 }
 
+/// Quantizes a normalized `0.0..=1.0` value to `step` and clamps to unit range.
+fn quantize_unit(value: f32, step: f32) -> f32 {
+    let clamped = value.clamp(0., 1.);
+    if step <= 0. {
+        return clamped;
+    }
+    ((clamped / step).round() * step).clamp(0., 1.)
+}
+
+#[derive(Clone)]
+struct LinearSliderDrag(ElementId);
+
+impl Render for LinearSliderDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// Horizontal linear slider (`0.0..=1.0`) styled with the same recessed
+/// workstation groove, neutral track fill, and slotted fader cap as [`fader`].
+/// `value: None` represents an unknown or mixed reading and renders the empty
+/// groove with no thumb so it never masquerades as `0%`.
+pub fn linear_slider(
+    id: impl Into<ElementId>,
+    value: Option<f32>,
+    enabled: bool,
+    step: f32,
+    reset: Option<f32>,
+    on_change: impl Fn(f32, &mut App) + 'static,
+) -> impl IntoElement {
+    let id: ElementId = id.into();
+    let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    let on_change = Rc::new(on_change);
+    let set_at = {
+        let on_change = on_change.clone();
+        Rc::new(move |x: Pixels, rect: Bounds<Pixels>, cx: &mut App| {
+            if rect.size.width > px(0.) {
+                let raw = f32::from(x - rect.left()) / f32::from(rect.size.width);
+                on_change(quantize_unit(raw, step), cx);
+            }
+        })
+    };
+    let clamped = value.map(|v| v.clamp(0., 1.));
+    let track_border = if enabled {
+        theme::border::DEFAULT
+    } else {
+        theme::border::HAIRLINE
+    };
+    let fill_color = if enabled {
+        theme::surface::TRACK
+    } else {
+        theme::surface::RAISED
+    };
+    let cap_bg = if enabled {
+        theme::fg::PRIMARY
+    } else {
+        theme::fg::MUTED
+    };
+    let cap_border = if enabled {
+        theme::border::STRONG
+    } else {
+        theme::border::DEFAULT
+    };
+    let hint = reset.map(|_| t!("Scroll to adjust · double-click to reset").to_string());
+    div()
+        .id(id.clone())
+        .relative()
+        .h(px(20.))
+        .w_full()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .relative()
+                .h(px(TRACK_W))
+                .w_full()
+                .rounded(px(theme::RADIUS_SM))
+                .bg(theme::surface::CANVAS)
+                .border_1()
+                .border_color(track_border)
+                .when_some(clamped, |track, v| {
+                    track.child(
+                        div()
+                            .h_full()
+                            .w(relative(v))
+                            .rounded(px(theme::RADIUS_SM))
+                            .bg(fill_color),
+                    )
+                }),
+        )
+        .when_some(clamped, |slider, v| {
+            slider.child(
+                div()
+                    .absolute()
+                    .left(relative(v))
+                    .ml(px(-5.))
+                    .w(px(10.))
+                    .h(px(14.))
+                    .rounded(px(THUMB_RADIUS))
+                    .bg(cap_bg)
+                    .border_1()
+                    .border_color(cap_border)
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.))
+                            .bottom(px(2.))
+                            .left(px(4.))
+                            .w(px(2.))
+                            .bg(theme::surface::RAISED),
+                    ),
+            )
+        })
+        .child(
+            canvas(
+                {
+                    let bounds = bounds.clone();
+                    move |rect, _, _| bounds.set(rect)
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .when(enabled, |slider| {
+            let drag_id = id.clone();
+            let move_id = id;
+            let wheel_bounds = bounds.clone();
+            let wheel_change = on_change.clone();
+            let reset_change = on_change;
+            slider
+                .cursor(CursorStyle::PointingHand)
+                .when_some(hint, |s, text| {
+                    s.tooltip(move |window, cx| {
+                        component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+                    })
+                })
+                .on_mouse_down(MouseButton::Left, {
+                    let set_at = set_at.clone();
+                    let bounds = bounds;
+                    move |event, _, cx| {
+                        if let Some(target) = reset
+                            && event.click_count >= 2
+                        {
+                            reset_change(quantize_unit(target, step), cx);
+                        } else {
+                            set_at(event.position.x, bounds.get(), cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                })
+                .on_drag(LinearSliderDrag(drag_id), |drag, _, _, cx| {
+                    cx.new(|_| drag.clone())
+                })
+                .on_drag_move(move |event: &DragMoveEvent<LinearSliderDrag>, _, cx| {
+                    if event.drag(cx).0 == move_id {
+                        set_at(event.event.position.x, event.bounds, cx);
+                        cx.stop_propagation();
+                    }
+                })
+                .on_scroll_wheel(move |event: &ScrollWheelEvent, _, cx| {
+                    let width = f32::from(wheel_bounds.get().size.width);
+                    let Some(gesture) =
+                        scroll_gesture(&event.delta, Axis::Horizontal, width, &event.modifiers)
+                    else {
+                        return;
+                    };
+                    cx.stop_propagation();
+                    let current = value.unwrap_or(0.);
+                    let next = match gesture {
+                        ScrollGesture::Notch(notches) => {
+                            quantize_unit(current + notches * step, step)
+                        }
+                        ScrollGesture::Pan(travel) => quantize_unit(current + travel, step),
+                    };
+                    if (next - current).abs() > f32::EPSILON {
+                        wheel_change(next, cx);
+                    }
+                })
+        })
+        .gpui_test_observe()
+}
+
 #[cfg(test)]
 mod tests {
     use super::FaderScale;
+
+    #[test]
+    fn quantize_unit_clamps_and_snaps_to_step() {
+        use super::quantize_unit;
+        assert_eq!(quantize_unit(-0.2, 0.01), 0.);
+        assert_eq!(quantize_unit(1.4, 0.01), 1.);
+        assert!((quantize_unit(0.336, 0.01) - 0.34).abs() < 1e-6);
+        assert!((quantize_unit(0.334, 0.01) - 0.33).abs() < 1e-6);
+        assert!((quantize_unit(0.334, 0.) - 0.334).abs() < 1e-6);
+    }
 
     #[test]
     fn scale_aligns_working_levels_and_round_trips() {

@@ -293,7 +293,9 @@ pub(crate) struct ShellChrome {
     pub(crate) frames: FrameCounters,
     /// The performance panel's CPU history and process table.
     pub(crate) perf: crate::ui::monitoring::perf::PerfModel,
-    /// The process sampler, alive only while the performance panel is open.
+    /// Scroll state for the performance panel's thread table.
+    pub(crate) perf_scroll: ScrollHandle,
+    /// Continuous 1 Hz background sampler for the performance panel.
     pub(crate) perf_task: Option<Task<()>>,
 }
 
