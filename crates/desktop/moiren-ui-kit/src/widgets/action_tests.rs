@@ -350,3 +350,63 @@ fn unified_builder_aliases_keep_choice_disabled_and_tooltip_contracts(
         );
     });
 }
+
+struct RailHarness {
+    selected: Rc<Cell<usize>>,
+}
+
+impl Render for RailHarness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use super::navigation::{RailNavItem, SIDE_RAIL_WIDTH, SideRail};
+        let first = self.selected.clone();
+        let second = self.selected.clone();
+        let nav = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_1))
+            .child(
+                RailNavItem::new("rail-item-0", "Inputs")
+                    .icon(ActionIcon::Mic)
+                    .tab()
+                    .active(true)
+                    .count(3, false)
+                    .on_click(move |_, _, _| first.set(0)),
+            )
+            .child(
+                RailNavItem::new("rail-item-1", "Clock")
+                    .icon(ActionIcon::Clock)
+                    .tab()
+                    .active(false)
+                    .count(12, true)
+                    .on_click(move |_, _, _| second.set(1)),
+            );
+        div().size_full().child(
+            SideRail::new("test-rail", "Devices")
+                .width(SIDE_RAIL_WIDTH)
+                .nav(nav),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn side_rail_and_nav_items_preserve_bounds_selection_and_clicks(cx: &mut gpui_kit::TestAppContext) {
+    use super::navigation::SIDE_RAIL_WIDTH;
+    cx.update(gpui_kit::init);
+    let selected = Rc::new(Cell::new(99));
+    let (_, cx) = cx.add_window_view(|_, _| RailHarness {
+        selected: selected.clone(),
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let rail = window.find("test-rail").bounds();
+        let first = window.find("rail-item-0").bounds();
+        let second = window.find("rail-item-1").bounds();
+        assert_eq!(rail.size.width, px(SIDE_RAIL_WIDTH));
+        assert_eq!(first.size.height, px(36.));
+        assert!(second.top() > first.bottom());
+        assert_eq!(window.find("rail-item-0").selected(), Some(true));
+        assert_eq!(window.find("rail-item-1").selected(), Some(false));
+        window.click("rail-item-1", cx);
+    });
+    assert_eq!(selected.get(), 1);
+}
