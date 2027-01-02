@@ -70,7 +70,7 @@ fn ctrl_z_keystroke_steps_the_undo_journal(cx: &mut gpui_kit::TestAppContext) {
     wait_until(Duration::from_secs(2), || {
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| state.poll());
-            shell.state.read(cx).snapshot.graph.nodes.len() == 5
+            shell.state.read(cx).snapshot.graph.nodes.len() == 3
         })
     });
     // The canvas key handler owns focus on the graph page; the keystroke
@@ -79,14 +79,14 @@ fn ctrl_z_keystroke_steps_the_undo_journal(cx: &mut gpui_kit::TestAppContext) {
     wait_until(Duration::from_secs(2), || {
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| state.poll());
-            shell.state.read(cx).snapshot.graph.nodes.len() == 4
+            shell.state.read(cx).snapshot.graph.nodes.len() == 2
         })
     });
     cx.simulate_keystrokes("ctrl-y");
     wait_until(Duration::from_secs(2), || {
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| state.poll());
-            shell.state.read(cx).snapshot.graph.nodes.len() == 5
+            shell.state.read(cx).snapshot.graph.nodes.len() == 3
         })
     });
     finish_service(runtime);
@@ -156,7 +156,7 @@ fn graph_inspector_value_editor_keeps_focus_across_root_renders(cx: &mut gpui_ki
     // would never dispatch the real Blur that commits and closes the editor.
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    let gain = view.update(cx, |shell, cx| {
+    let source = view.update(cx, |shell, cx| {
         shell
             .state
             .read(cx)
@@ -165,32 +165,32 @@ fn graph_inspector_value_editor_keeps_focus_across_root_renders(cx: &mut gpui_ki
             .graph
             .nodes()
             .iter()
-            .find(|node| node.kind() == moiren_core::graph::NodeKind::Gain)
-            .expect("fixed session graph holds a gain node")
+            .find(|node| node.kind() == moiren_core::graph::NodeKind::Source)
+            .expect("default session graph holds a source node")
             .id()
     });
     view.update(cx, |shell, cx| {
         shell.presentation.workspace = pages::WorkspaceView::Page(pages::Page::Graph);
         shell.chrome.inspector_open = true;
-        shell.selection.node = Some(gain);
+        shell.selection.node = Some(source);
         cx.notify();
     });
     settle_panels(cx);
     cx.update(|window, cx| {
         window.click(
-            gpui_kit::SharedString::from(format!("balance-label-{gain:?}")),
+            gpui_kit::SharedString::from(format!("balance-label-{source:?}")),
             cx,
         );
         window.render_frame(cx);
         window.render_frame(cx);
     });
     let input = view.update(cx, |shell, _| {
-        shell.mixer.presentation.balance_inputs[&gain].clone()
+        shell.mixer.presentation.balance_inputs[&source].clone()
     });
     view.update(cx, |shell, _| {
         assert_eq!(
             shell.mixer.presentation.editing_balance,
-            Some(gain),
+            Some(source),
             "the editor must stay open instead of blur-committing the prefill"
         );
     });
@@ -238,10 +238,11 @@ fn ctrl_z_in_an_inspector_value_editor_leaves_the_graph_journal_alone(
     wait_until(Duration::from_secs(2), || {
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| state.poll());
-            shell.state.read(cx).snapshot.graph.can_undo
+            let graph = &shell.state.read(cx).snapshot.graph;
+            graph.nodes.len() == 3 && graph.can_undo
         })
     });
-    let gain = view.update(cx, |shell, cx| {
+    let source = view.update(cx, |shell, cx| {
         shell
             .state
             .read(cx)
@@ -250,30 +251,30 @@ fn ctrl_z_in_an_inspector_value_editor_leaves_the_graph_journal_alone(
             .graph
             .nodes()
             .iter()
-            .find(|node| node.kind() == moiren_core::graph::NodeKind::Gain)
-            .expect("fixed session graph holds a gain node")
+            .find(|node| node.kind() == moiren_core::graph::NodeKind::Source)
+            .expect("default session graph holds a source node")
             .id()
     });
     view.update(cx, |shell, cx| {
         shell.presentation.workspace = pages::WorkspaceView::Page(pages::Page::Graph);
         shell.chrome.inspector_open = true;
-        shell.selection.node = Some(gain);
+        shell.selection.node = Some(source);
         cx.notify();
     });
     settle_panels(cx);
     cx.update(|window, cx| {
         window.click(
-            gpui_kit::SharedString::from(format!("balance-label-{gain:?}")),
+            gpui_kit::SharedString::from(format!("balance-label-{source:?}")),
             cx,
         );
         window.render_frame(cx);
     });
     let handle = view.update(cx, |shell, cx| {
         use gpui_kit::Focusable;
-        let handle = shell.mixer.presentation.balance_inputs[&gain]
+        let handle = shell.mixer.presentation.balance_inputs[&source]
             .read(cx)
             .focus_handle(cx);
-        assert_eq!(shell.mixer.presentation.editing_balance, Some(gain));
+        assert_eq!(shell.mixer.presentation.editing_balance, Some(source));
         handle
     });
     // The inspector value editor is a text field: typing_focus must claim it
@@ -303,7 +304,7 @@ fn ctrl_z_in_an_inspector_value_editor_leaves_the_graph_journal_alone(
 
 #[gpui_kit::test]
 fn graph_page_readout_editors_keep_focus_and_their_undo(cx: &mut gpui_kit::TestAppContext) {
-    use crate::service::{AppRequest, GraphEdit};
+    use crate::ui::shell::test_harness::add_node_of_kind;
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|_, cx| {
         cx.bind_keys([gpui_kit::KeyBinding::new(
@@ -317,21 +318,13 @@ fn graph_page_readout_editors_keep_focus_and_their_undo(cx: &mut gpui_kit::TestA
         window.render_frame(cx);
         window.render_frame(cx);
     });
-    // Give the journal one undoable edit so a leaked ctrl-z would show up
-    // as a node count change.
-    view.update(cx, |shell, cx| {
-        shell.state.update(cx, |state, _| {
-            state.dispatch(AppRequest::EditGraph(GraphEdit::AddNode {
-                kind: moiren_core::graph::NodeKind::Eq,
-                channels: 2,
-            }));
-        });
-    });
-    wait_until(Duration::from_secs(2), || {
-        view.update(cx, |shell, cx| {
-            shell.state.update(cx, |state, _| state.poll());
-            shell.state.read(cx).snapshot.graph.nodes.len() == 5
-        })
+    // Add Gain and Pan so every readout family (send, fader, balance, node
+    // gain, node pan) is present and the journal holds undoable edits.
+    add_node_of_kind(&view, cx, moiren_core::graph::NodeKind::Gain, 2);
+    add_node_of_kind(&view, cx, moiren_core::graph::NodeKind::Pan, 2);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
     });
     // The shell boots on the graph page, where keep_graph_focus hands
     // keystrokes back to the canvas whenever no known text field owns
@@ -366,7 +359,7 @@ fn graph_page_readout_editors_keep_focus_and_their_undo(cx: &mut gpui_kit::TestA
     std::thread::sleep(Duration::from_millis(400));
     view.update(cx, |shell, cx| {
         shell.state.update(cx, |state, _| state.poll());
-        assert_eq!(shell.state.read(cx).snapshot.graph.nodes.len(), 5);
+        assert_eq!(shell.state.read(cx).snapshot.graph.nodes.len(), 4);
     });
     finish_service(runtime);
 }

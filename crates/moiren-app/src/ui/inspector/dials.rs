@@ -1520,14 +1520,26 @@ mod tests {
     /// The rows the running shell actually builds follow the same
     /// declaration: a stereo position keeps the shared sweep step, and a Gain
     /// node's dial carries the card control, so its wheel comes from the card
-    /// knob rather than a second sweep-relative amount. (The values themselves
-    /// are compared off the rails in the pure cross-surface test: the rig's
-    /// Gain node sits at digital zero, whose −∞ readout is a separate range
-    /// question.)
+    /// knob rather than a second sweep-relative amount.
     #[cfg(feature = "gpui-test")]
     #[gpui_kit::test]
     fn inspector_rows_carry_the_card_step_for_shared_parameters(cx: &mut gpui_kit::TestAppContext) {
-        let runtime = crate::ui::shell::test_harness::test_shell(cx).2;
+        let mut context = crate::service::ServiceContext::default();
+        context
+            .graph
+            .edit(crate::service::GraphEdit::AddNode {
+                kind: moiren_core::graph::NodeKind::Gain,
+                channels: 2,
+            })
+            .expect("gain node");
+        context
+            .graph
+            .edit(crate::service::GraphEdit::AddNode {
+                kind: moiren_core::graph::NodeKind::Pan,
+                channels: 2,
+            })
+            .expect("pan node");
+        let runtime = crate::ui::shell::test_harness::test_shell_with(cx, context).2;
         let handle = runtime.handle();
         let snapshot = crate::ui::shell::test_harness::initial_projection(&handle);
         let graph: &GraphSnapshot = &snapshot.graph;
@@ -1537,11 +1549,11 @@ mod tests {
                 .nodes()
                 .iter()
                 .find(|node| node.kind() == kind)
-                .expect("default rig node")
+                .expect("seeded node")
                 .id()
         };
         let (fold, pan, gain) = (
-            graph.nodes[1].id,
+            graph.nodes[0].id,
             node(moiren_core::graph::NodeKind::Pan),
             node(moiren_core::graph::NodeKind::Gain),
         );

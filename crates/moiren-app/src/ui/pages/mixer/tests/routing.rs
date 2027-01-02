@@ -31,6 +31,7 @@ fn routing_actions_preserve_send_gain_select_the_edge_and_keep_apply_explicit(
         assert_eq!(edge.params().gain, gain);
         assert_eq!(graph.active_revision, None);
     });
+    settle_panels(cx);
     cx.update(|window, cx| window.click(SharedString::from(format!("input-{edge:?}")), cx));
     view.update(cx, |shell, _| {
         assert_eq!(shell.selection.route, Some(ports));
@@ -200,6 +201,7 @@ fn edge_edits_hit_every_strip_cache_equally_after_the_routing_split(cx: &mut Tes
         cx.notify();
     });
     cx.update(|window, cx| window.render_frame(cx));
+    let gain = add_node(&view, cx, NodeKind::Gain, 2);
     let (source, destination) = view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph.graph;
         let source = graph
@@ -209,25 +211,16 @@ fn edge_edits_hit_every_strip_cache_equally_after_the_routing_split(cx: &mut Tes
             .unwrap()
             .outputs()[0]
             .id();
-        let sink = graph
-            .nodes()
-            .iter()
-            .find(|node| node.kind() == NodeKind::Sink)
-            .unwrap()
-            .id();
-        let destination = graph
-            .nodes()
-            .iter()
-            .find(|node| !node.inputs().is_empty() && node.id() != sink)
-            .unwrap()
-            .inputs()[0]
-            .id();
+        let destination = graph.get_node(gain).unwrap().inputs()[0].id();
         (source, destination)
     });
     poll(&view, cx);
     // The inspector's closing spring and the sliders' first value write-backs
     // churn rebuilds for about a second after opening; let them drain so the
-    // baseline counts a steady state.
+    // baseline counts a steady state (including the new Gain strip's initial
+    // PanelHost key capture on a shell notification).
+    cx.update(|window, cx| window.render_frame(cx));
+    view.update(cx, |_, cx| cx.notify());
     settle_panels(cx);
     poll(&view, cx);
     let before = view.read_with(cx, |shell, cx| {
@@ -507,14 +500,19 @@ fn mixer_bus_checks_add_inputs_and_unchecking_removes_only_its_port(cx: &mut Tes
     let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     show_mixer(&view, cx);
+    let second_feeder = add_node(&view, cx, NodeKind::Gain, 2);
     let bus = add_node(&view, cx, NodeKind::Bus, 2);
     let feeders = view.update(cx, |shell, cx| {
         let snapshot = &shell.state.read(cx).snapshot.graph;
         assert!(snapshot.graph.get_node(bus).unwrap().inputs().is_empty());
-        [
-            snapshot.graph.nodes()[0].id(),
-            snapshot.graph.nodes()[1].id(),
-        ]
+        let source = snapshot
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Source)
+            .unwrap()
+            .id();
+        [source, second_feeder]
     });
     open_input_dropdown(cx, bus);
     let click = |cx: &mut VisualTestContext, node| {
@@ -622,6 +620,7 @@ fn routing_rows_select_and_double_click_jumps_to_the_graph(cx: &mut TestAppConte
     let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     show_mixer(&view, cx);
+    settle_panels(cx);
     let (edge, ports) = view.update(cx, |shell, cx| {
         let edge = &shell.state.read(cx).snapshot.graph.graph.edges()[0];
         (edge.id(), (edge.src_port(), edge.dst_port()))
@@ -638,6 +637,10 @@ fn routing_rows_select_and_double_click_jumps_to_the_graph(cx: &mut TestAppConte
             WorkspaceView::Page(Page::Mixer)
         ));
     });
+    // The single click opened the right-hand inspector, which slides the
+    // right-docked Sink strip left; let the panel spring settle so the input
+    // row sits at its final position before the double-click lands.
+    settle_panels(cx);
     // Double click jumps on both rows.
     cx.update(|window, cx| {
         window.double_click(SharedString::from(format!("input-{edge:?}")), cx);

@@ -88,6 +88,11 @@ pub enum OutputTarget {
     },
 }
 
+/// Canonical software selector name for an unbound Source or Sink node.
+/// Backends bind it to a silent source or discard sink without opening
+/// hardware or claiming the physical clock master.
+pub const UNBOUND_SOFTWARE_NAME: &str = "moiren:unbound";
+
 /// One multichannel output port, no graph input ports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputConfig {

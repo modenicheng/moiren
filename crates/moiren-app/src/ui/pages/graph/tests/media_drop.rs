@@ -15,8 +15,8 @@ use std::path::PathBuf;
 
 use super::media_harness::{add_tracks, media_card, media_layout, place_at};
 
-/// The fixed chain's Gain card, parked at an explicit spot for the drops
-/// that must dispatch nothing.
+/// An added Gain card, parked at an explicit spot for the drops that must
+/// dispatch nothing.
 fn gain_card(
     cx: &mut gpui_kit::TestAppContext,
 ) -> (
@@ -33,21 +33,7 @@ fn gain_card(
         cx.notify();
     });
     settle_panels(cx);
-    let node = wait_for(Duration::from_secs(3), || {
-        view.update(cx, |shell, cx| {
-            shell.state.update(cx, |state, _| state.poll());
-            shell
-                .state
-                .read(cx)
-                .snapshot
-                .graph
-                .graph
-                .nodes()
-                .iter()
-                .find(|node| node.kind() == NodeKind::Gain)
-                .map(|node| node.id())
-        })
-    });
+    let node = add_node(&view, cx, NodeKind::Gain);
     place_at(&view, cx, node, 700., 400.);
     (view, cx, runtime, node)
 }
@@ -227,22 +213,7 @@ fn the_pointer_names_a_media_card_only_where_the_card_itself_answers(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let (view, cx, runtime, node) = media_card(cx, 2);
-    // The fixed chain's Gain, parked to the right and fed by the media
-    // card, so a real wire crosses the blank canvas between the two.
-    let gain = wait_for(Duration::from_secs(3), || {
-        view.update(cx, |shell, cx| {
-            shell
-                .state
-                .read(cx)
-                .snapshot
-                .graph
-                .graph
-                .nodes()
-                .iter()
-                .find(|candidate| candidate.kind() == NodeKind::Gain)
-                .map(|candidate| candidate.id())
-        })
-    });
+    let gain = add_node(&view, cx, NodeKind::Gain);
     place_at(&view, cx, gain, 1150., 400.);
     view.update(cx, |shell, cx| {
         let (source, destination) = {

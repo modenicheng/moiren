@@ -357,18 +357,18 @@ fn snapshot_revision_tracks_every_tokened_domain() {
 
     // Graph domain: an accepted edit advances the candidate revision.
     let before = snapshot_revision(&c);
-    let gain = primary_node_of(
+    let source = primary_node_of(
         &c.graph.snapshot_ref().graph,
-        moiren_core::graph::NodeKind::Gain,
+        moiren_core::graph::NodeKind::Source,
     )
-    .expect("fixed chain gain")
+    .expect("default source")
     .id();
     c.graph
-        .edit(GraphEdit::SetGain {
-            node: gain,
-            gain: 0.5,
+        .edit(GraphEdit::SetLabel {
+            node: source,
+            label: "Mic".into(),
         })
-        .expect("gain edit validates");
+        .expect("label edit validates");
     assert_ne!(snapshot_revision(&c), before, "graph edit must bump");
 
     // Core domain: desired intent and execution projection.

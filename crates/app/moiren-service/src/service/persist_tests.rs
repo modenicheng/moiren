@@ -707,7 +707,7 @@ fn invalid_builtin_documents_and_replacements_leave_candidate_unchanged() {
     }
 
     let mut invalid = serde_json::to_value(document).unwrap();
-    invalid["nodes"][4]["builtin"] = serde_json::json!({ "kind": "unknown_processor" });
+    invalid["nodes"][2]["builtin"] = serde_json::json!({ "kind": "unknown_processor" });
     assert!(serde_json::from_value::<GraphDocument>(invalid).is_err());
 }
 
@@ -792,7 +792,7 @@ fn compressor_properties_restore_and_prepare_the_saved_values() {
             && desired.value == moiren_core::protocol::ParamValue::Float(value)));
     }
     assert_eq!(
-        serde_json::to_value(&restored).unwrap()["graph"]["nodes"][4]["compressor"]["ratio"],
+        serde_json::to_value(&restored).unwrap()["graph"]["nodes"][2]["compressor"]["ratio"],
         3.0
     );
 }
@@ -845,7 +845,7 @@ fn sidechain_settings_persist_and_older_documents_default_and_stay_strict() {
     let restored: ProjectDocument =
         serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
     restored.validate().unwrap();
-    let sidechain = restored.graph.as_ref().unwrap().restore().unwrap().1[4]
+    let sidechain = restored.graph.as_ref().unwrap().restore().unwrap().1[2]
         .compressor
         .sidechain;
     let expected = SidechainSettings {
@@ -859,14 +859,14 @@ fn sidechain_settings_persist_and_older_documents_default_and_stay_strict() {
     // Documents from before the sidechain field carry no such key: they
     // load and take the engine defaults.
     let mut legacy = serde_json::to_value(&document).unwrap();
-    legacy["graph"]["nodes"][4]["compressor"]
+    legacy["graph"]["nodes"][2]["compressor"]
         .as_object_mut()
         .unwrap()
         .remove("sidechain");
     let compatible: ProjectDocument = serde_json::from_value(legacy).unwrap();
     compatible.validate().unwrap();
     assert_eq!(
-        compatible.graph.unwrap().restore().unwrap().1[4]
+        compatible.graph.unwrap().restore().unwrap().1[2]
             .compressor
             .sidechain,
         SidechainSettings::default()
@@ -874,7 +874,7 @@ fn sidechain_settings_persist_and_older_documents_default_and_stay_strict() {
     // The embedded engine struct keeps `deny_unknown_fields`; an unknown key
     // inside `sidechain` is a corrupt document, not a silent extra.
     let mut unknown = serde_json::to_value(&document).unwrap();
-    unknown["graph"]["nodes"][4]["compressor"]["sidechain"]["mystery"] = 1.into();
+    unknown["graph"]["nodes"][2]["compressor"]["sidechain"]["mystery"] = 1.into();
     assert!(serde_json::from_value::<ProjectDocument>(unknown).is_err());
 }
 
@@ -925,7 +925,7 @@ fn gate_ratio_knee_and_duck_persist_and_older_documents_default_and_stay_strict(
         serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
     restored.validate().unwrap();
     assert_eq!(
-        *restored.graph.as_ref().unwrap().restore().unwrap().1[4]
+        *restored.graph.as_ref().unwrap().restore().unwrap().1[2]
             .builtin
             .gate()
             .unwrap(),
@@ -940,7 +940,7 @@ fn gate_ratio_knee_and_duck_persist_and_older_documents_default_and_stay_strict(
     // five gate fields: they load and take the engine defaults (container
     // level serde default on `GateSettings`).
     let mut legacy = serde_json::to_value(&document).unwrap();
-    let builtin = legacy["graph"]["nodes"][4]["builtin"]
+    let builtin = legacy["graph"]["nodes"][2]["builtin"]
         .as_object_mut()
         .unwrap();
     for field in ["ratio", "knee_db", "duck", "sidechain"] {
@@ -949,7 +949,7 @@ fn gate_ratio_knee_and_duck_persist_and_older_documents_default_and_stay_strict(
     let compatible: ProjectDocument = serde_json::from_value(legacy).unwrap();
     compatible.validate().unwrap();
     assert_eq!(
-        *compatible.graph.unwrap().restore().unwrap().1[4]
+        *compatible.graph.unwrap().restore().unwrap().1[2]
             .builtin
             .gate()
             .unwrap(),
@@ -958,7 +958,7 @@ fn gate_ratio_knee_and_duck_persist_and_older_documents_default_and_stay_strict(
     // The embedded engine struct keeps `deny_unknown_fields`; an unknown key
     // inside the gate settings is a corrupt document, not a silent extra.
     let mut unknown = serde_json::to_value(&document).unwrap();
-    unknown["graph"]["nodes"][4]["builtin"]["mystery"] = 1.into();
+    unknown["graph"]["nodes"][2]["builtin"]["mystery"] = 1.into();
     assert!(serde_json::from_value::<ProjectDocument>(unknown).is_err());
 }
 
@@ -986,7 +986,7 @@ fn older_documents_prepare_the_default_sidechain_initial_values() {
         .unwrap(),
     )
     .unwrap();
-    legacy["graph"]["nodes"][4]["compressor"]
+    legacy["graph"]["nodes"][2]["compressor"]
         .as_object_mut()
         .unwrap()
         .remove("sidechain");
@@ -1104,7 +1104,7 @@ fn mixer_layout_and_node_settings_round_trip_with_document_local_ids() {
     let mut document =
         ProjectDocument::from_parts("Mixer", &snapshot.exports, &snapshot.graph, &snapshot.nodes)
             .unwrap();
-    document.layout.mixer_order = vec![3, 0, 2, 1];
+    document.layout.mixer_order = vec![1, 0];
     document.layout.mixer_width = 220.;
     document.layout.mixer_dock_width = 440.;
     document.layout.library_width = 300.;
@@ -1240,6 +1240,12 @@ fn graph_round_trip_preserves_bus_inputs_bindings_and_send_parameters() {
             },
         })
         .unwrap();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Gain,
+            channels: 2,
+        })
+        .unwrap();
     let gain = service
         .snapshot()
         .graph
@@ -1288,12 +1294,37 @@ fn graph_load_rejects_missing_ports_cycles_and_duplicate_node_ids() {
             .to_string()
             .contains("duplicate document node ID")
     );
-    let mut invalid = document;
+    let mut cycle_service = ServiceGraph::default();
+    cycle_service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Gain,
+            channels: 2,
+        })
+        .unwrap();
+    cycle_service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Gain,
+            channels: 2,
+        })
+        .unwrap();
+    let cycle_snapshot = cycle_service.snapshot();
+    let mut invalid =
+        GraphDocument::from_parts(&cycle_snapshot.graph, &cycle_snapshot.nodes).unwrap();
     invalid.edges.remove(0);
     invalid.edges.push(GraphEdgeDocument {
         source_node: 2,
         source_output: 0,
-        destination_node: 1,
+        destination_node: 3,
+        destination_input: 0,
+        gain: 1.0,
+        pan: 0.0,
+        mute: false,
+        tap: SendTapDocument::PostFader,
+    });
+    invalid.edges.push(GraphEdgeDocument {
+        source_node: 3,
+        source_output: 0,
+        destination_node: 2,
         destination_input: 0,
         gain: 1.0,
         pan: 0.0,
@@ -1363,6 +1394,12 @@ fn unbound_candidate_graph_saves_without_creating_an_active_session() {
 #[test]
 fn balance_monitor_controls_round_trip_without_changing_legacy_documents() {
     let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Pan,
+            channels: 2,
+        })
+        .unwrap();
     let pan = service
         .snapshot()
         .graph
@@ -1954,26 +1991,49 @@ fn v2_exports_round_trip_sparse_graph_bindings_and_explicit_engine_resources() {
         NodeKind::Source
     );
     prep.revision = 1;
-    assert!(
-        prep.configured_engine_project(
+    let mut faults = Vec::new();
+    let unbound_engine = prep
+        .configured_engine_project_with_faults(
             256,
             &AudioSettings::default(),
             AudioLatencyProfile::default(),
+            &mut faults,
         )
-        .is_err()
-    );
+        .expect("unbound Sink prepares with a non-fatal fault");
+    let sink = prep
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    assert!(matches!(
+        &unbound_engine.nodes[&sink],
+        moiren_engine::host::NodeConfig::Output(config)
+            if matches!(
+                &config.target,
+                moiren_engine::node::OutputTarget::Software { name }
+                    if name == moiren_engine::node::UNBOUND_SOFTWARE_NAME
+            )
+    ));
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0].subject, GraphSubject::Node(sink));
+    assert_eq!(faults[0].cause, fault_causes::SINK_UNBOUND);
     prep.nodes
         .iter_mut()
-        .find(|state| prep.graph.get_node(state.id).unwrap().kind() == NodeKind::Sink)
+        .find(|state| state.id == sink)
         .unwrap()
         .output_endpoint_id = Some("physical output".into());
+    let mut faults = Vec::new();
     let engine = prep
-        .configured_engine_project(
+        .configured_engine_project_with_faults(
             256,
             &AudioSettings::default(),
             AudioLatencyProfile::default(),
+            &mut faults,
         )
         .unwrap();
+    assert!(faults.is_empty());
     assert!(
         matches!(&engine.nodes[&source], moiren_engine::host::NodeConfig::Input(config)
         if matches!(config.source, moiren_engine::node::InputSource::VirtualPlayback { endpoint_id } if endpoint_id == document.exports[0].endpoint_id))

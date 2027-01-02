@@ -10,7 +10,8 @@ fn mixer_controls_target_selected_nodes_and_restore_layout(cx: &mut TestAppConte
         cx.notify();
     });
     cx.update(|window, cx| window.render_frame(cx));
-    let (source, gain, sink) = view.update(cx, |shell, cx| {
+    let gain = add_node(&view, cx, NodeKind::Gain, 2);
+    let (source, sink) = view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph.graph;
         let node = |kind| {
             graph
@@ -20,11 +21,7 @@ fn mixer_controls_target_selected_nodes_and_restore_layout(cx: &mut TestAppConte
                 .unwrap()
                 .id()
         };
-        (
-            node(NodeKind::Source),
-            node(NodeKind::Gain),
-            node(NodeKind::Sink),
-        )
+        (node(NodeKind::Source), node(NodeKind::Sink))
     });
     cx.update(|window, cx| {
         let mute = SharedString::from(format!("strip-mute-{source:?}"));
@@ -87,16 +84,17 @@ fn mixer_header_drag_reorders_channels(cx: &mut TestAppContext) {
         cx.notify();
     });
     cx.update(|window, cx| window.render_frame(cx));
-    let order = view.update(cx, |shell, _| shell.mixer.presentation.order.clone());
+    let gain = add_node(&view, cx, NodeKind::Gain, 2);
+    let source = view.update(cx, |shell, _| shell.mixer.presentation.order[0]);
     let origin = cx.update(|window, _| {
         window
-            .find(SharedString::from(format!("strip-header-{:?}", order[1])))
+            .find(SharedString::from(format!("strip-header-{gain:?}")))
             .bounds()
             .center()
     });
     let target = cx.update(|window, _| {
         window
-            .find(SharedString::from(format!("strip-header-{:?}", order[0])))
+            .find(SharedString::from(format!("strip-header-{source:?}")))
             .bounds()
             .center()
     });
@@ -111,13 +109,13 @@ fn mixer_header_drag_reorders_channels(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.render_frame(cx));
     view.update(cx, |shell, _| {
         assert_eq!(
-            shell.mixer.presentation.order[0], order[1],
+            shell.mixer.presentation.order[0], gain,
             "mixer strip order must update live during drag before mouse_up"
         );
     });
     cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     view.update(cx, |shell, _| {
-        assert_eq!(shell.mixer.presentation.order[0], order[1])
+        assert_eq!(shell.mixer.presentation.order[0], gain)
     });
     finish_service(runtime);
 }

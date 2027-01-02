@@ -83,14 +83,14 @@ fn compressor_inspector_edits_only_its_selected_node_and_hides_on_other_selectio
                 .filter(|node| node.id != id)
                 .all(|node| node.compressor == Default::default())
         );
-        let gain = snapshot
+        let source = snapshot
             .graph
             .nodes()
             .iter()
-            .find(|node| node.kind() == NodeKind::Gain)
+            .find(|node| node.kind() == NodeKind::Source)
             .unwrap()
             .id();
-        shell.selection.node = Some(gain);
+        shell.selection.node = Some(source);
         cx.notify();
     });
     render(cx);

@@ -20,7 +20,7 @@ fn graph_wire_selection_shows_connection_properties_without_selecting_node(
         );
         assert!(
             shell.graph_view.camera.zoom > 0.5,
-            "Fit must leave this four-node graph readable"
+            "Fit must leave this graph readable"
         );
         let frame = shell
             .graph_view
@@ -44,7 +44,7 @@ fn graph_wire_selection_shows_connection_properties_without_selecting_node(
         assert!(shell.selection.node.is_none());
         assert_eq!(
             shell.state.read(cx).snapshot.graph.graph.edges().len(),
-            3,
+            1,
             "selection never mutates topology"
         );
     });

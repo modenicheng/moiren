@@ -37,6 +37,13 @@ pub(super) const PLUGIN_CHANNELS: &str = "The plugin and channel require the sam
 pub(super) const PLUGIN_BUSES: &str = "The plugin provides fewer sidechain inputs than this node has; choose the plugin again to update the node's ports";
 pub(super) const PLUGIN_INIT_FAILED: &str = "The assigned plugin could not be opened for playback";
 
+pub(super) const SOURCE_UNBOUND: &str = "The Source node is not bound to an input source";
+pub(super) const SINK_UNBOUND: &str = "The Sink node is not bound to an output device";
+
+pub(super) fn is_unbound_io_cause(cause: &str) -> bool {
+    matches!(cause, SOURCE_UNBOUND | SINK_UNBOUND)
+}
+
 pub(super) fn is_plugin_preparation_cause(cause: &str) -> bool {
     matches!(
         cause,
@@ -50,6 +57,10 @@ pub(super) fn is_plugin_preparation_cause(cause: &str) -> bool {
             | PLUGIN_CHANNELS
             | PLUGIN_BUSES
     )
+}
+
+pub(super) fn is_nonfatal_preparation_cause(cause: &str) -> bool {
+    is_plugin_preparation_cause(cause) || is_unbound_io_cause(cause)
 }
 
 pub(super) const PLUGIN_SCAN_INVALID_CONFIG: &str = "Plugin scan locations contain an invalid path";

@@ -82,6 +82,18 @@ impl ServiceCore {
         }
         Ok(())
     }
+    pub(crate) fn update_managed_desired(&mut self, summary: Option<SessionSpec>) {
+        if self.desired.is_none() || self.check_open().is_err() {
+            return;
+        }
+        let Ok(intent) = self.graph_intent(summary) else {
+            return;
+        };
+        if self.desired.as_ref() != Some(&intent) {
+            self.desired = Some(intent);
+            self.bump();
+        }
+    }
     pub(crate) fn restart_managed_graph(
         &mut self,
         summary: Option<SessionSpec>,

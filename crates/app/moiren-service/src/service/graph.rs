@@ -472,39 +472,28 @@ pub struct ServiceGraph {
 }
 impl Default for ServiceGraph {
     fn default() -> Self {
-        // The fixed stereo session graph: input -> gain -> pan -> output.
+        // Default stereo session graph: direct input -> output.
         let mut graph = moiren_core::graph::LogicalGraph::new();
-        let chain = [
-            (NodeKind::Source, None),
-            (NodeKind::Gain, Some(0.0)),
-            (NodeKind::Pan, None),
-            (NodeKind::Sink, None),
-        ];
-        let mut chain_ids = Vec::new();
-        for (kind, _) in chain {
-            chain_ids.push(graph.create_node(kind, 2).expect("fixed stereo chain"));
-        }
-        for pair in chain_ids.windows(2) {
-            let (source, destination) = (pair[0], pair[1]);
-            graph
-                .connect(
-                    graph.get_node(source).unwrap().outputs()[0].id(),
-                    graph.get_node(destination).unwrap().inputs()[0].id(),
-                    moiren_core::graph::SendParams::default(),
-                )
-                .expect("fixed stereo chain");
-        }
+        let source = graph
+            .create_node(NodeKind::Source, 2)
+            .expect("default stereo source");
+        let sink = graph
+            .create_node(NodeKind::Sink, 2)
+            .expect("default stereo sink");
+        graph
+            .connect(
+                graph.get_node(source).unwrap().outputs()[0].id(),
+                graph.get_node(sink).unwrap().inputs()[0].id(),
+                moiren_core::graph::SendParams::default(),
+            )
+            .expect("default stereo route");
         let nodes = graph
             .nodes()
             .iter()
             .map(|node| GraphNodeState {
                 id: node.id(),
                 label: default_label(node.kind()).into(),
-                gain: if node.kind() == NodeKind::Gain {
-                    0.0
-                } else {
-                    1.0
-                },
+                gain: 1.0,
                 pan: 0.0,
                 mono: false,
                 swap: false,
@@ -740,18 +729,18 @@ impl ServiceGraph {
         }
         fresh
     }
-    pub(super) fn replace_plugin_preparation_faults(&mut self, faults: Vec<GraphFault>) {
-        use super::fault_causes::is_plugin_preparation_cause;
+    pub(super) fn replace_preparation_faults(&mut self, faults: Vec<GraphFault>) {
+        use super::fault_causes::is_nonfatal_preparation_cause;
         if self
             .snapshot
             .faults
             .iter()
-            .filter(|fault| is_plugin_preparation_cause(&fault.cause))
+            .filter(|fault| is_nonfatal_preparation_cause(&fault.cause))
             .eq(&faults)
         {
             return;
         }
-        self.retain_faults(|fault| !is_plugin_preparation_cause(&fault.cause));
+        self.retain_faults(|fault| !is_nonfatal_preparation_cause(&fault.cause));
         if !faults.is_empty() {
             self.snapshot.faults.extend(faults);
             self.bump();
@@ -795,6 +784,11 @@ impl ServiceGraph {
                 .find(|s| s.id == pan)
                 .expect("pan state")
                 .pan = spec.pan;
+        } else if let Some(sink) = next.nodes.iter_mut().find(|s| s.id == output) {
+            // Preserve muted startup and session gain/pan intent on the direct
+            // input -> output default graph via the primary Sink's strip.
+            sink.mixer.gain = spec.gain;
+            sink.mixer.balance = spec.pan;
         }
         if next != self.snapshot {
             next.candidate_revision = next
@@ -818,12 +812,25 @@ impl ServiceGraph {
     ) -> Result<Option<SessionSpec>, String> {
         let prep = self.preparation();
         let (source, output) = prep.primary_io_nodes()?;
-        if clock_master(&prep.graph, &prep.exports).is_none() {
+        if clock_master(&prep.graph, &prep.nodes, &prep.exports).is_none() {
             return Ok(None);
         }
         let (Some(source), Some(output)) = (source, output) else {
             return Ok(None);
         };
+        if self
+            .snapshot
+            .node(source)
+            .and_then(|s| s.source.as_ref())
+            .is_none()
+            || self
+                .snapshot
+                .node(output)
+                .and_then(|s| s.output_endpoint_id.as_ref())
+                .is_none()
+        {
+            return Ok(None);
+        }
         if prep
             .exports
             .iter()
@@ -856,6 +863,9 @@ impl ServiceGraph {
         if let Some((gain, pan)) = prep.gain_pan_nodes() {
             spec.gain = self.snapshot.node(gain).expect("gain state").gain.min(1.0);
             spec.pan = self.snapshot.node(pan).expect("pan state").pan;
+        } else if let Some(sink) = output.and_then(|node| self.snapshot.node(node)) {
+            spec.gain = sink.mixer.gain.min(1.0);
+            spec.pan = sink.mixer.balance;
         }
         spec.validate().map_err(|e| e.to_string())?;
         Ok(spec)

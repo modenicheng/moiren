@@ -45,11 +45,12 @@ impl PreparationFailure {
 }
 
 /// The sink node that owns the native device clock: the lowest-id physical
-/// render endpoint not bound to a virtual device. `None` leaves the project
-/// paced by the single Engine realtime owner. Preparation and the status
-/// bar's read-only clock panel share this one policy.
+/// render endpoint bound to a device and not bound to a virtual device. `None`
+/// leaves the project paced by the single Engine realtime owner. Preparation
+/// and the status bar's read-only clock panel share this one policy.
 pub fn clock_master(
     graph: &moiren_core::graph::LogicalGraph,
+    nodes: &[crate::service::GraphNodeState],
     exports: &[crate::service::ExportIntent],
 ) -> Option<NodeId> {
     graph
@@ -57,6 +58,12 @@ pub fn clock_master(
         .iter()
         .filter(|n| n.kind() == NodeKind::Sink)
         .filter(|n| !exports.iter().any(|export| export.binding == Some(n.id())))
+        .filter(|n| {
+            nodes
+                .iter()
+                .find(|state| state.id == n.id())
+                .is_some_and(|state| state.output_endpoint_id.is_some())
+        })
         .map(|n| n.id())
         .min()
 }
@@ -192,14 +199,14 @@ impl GraphPreparation {
         max_block_frames: usize,
         settings: &crate::service::AudioSettings,
         profile: crate::service::AudioLatencyProfile,
-        plugin_faults: &mut Vec<GraphFault>,
+        preparation_faults: &mut Vec<GraphFault>,
     ) -> Result<moiren_engine::host::EngineProject, PreparationFailure> {
         use moiren_engine::{
             boundary::ClockRole,
             host::{DesiredParameter, EngineProject, NodeConfig, ParameterTarget},
             node::{
                 DeviceOptions, EndpointSelector, InputConfig, InputSource, OutputConfig,
-                OutputTarget,
+                OutputTarget, UNBOUND_SOFTWARE_NAME,
             },
             processor::{Gain, Pan},
         };
@@ -219,7 +226,7 @@ impl GraphPreparation {
         project.processing.engine.max_block_frames = max_block_frames;
         project.processing.control_horizon_frames = u64::from(settings.processing.sample_rate);
         project.strips.extend(self.mixer_configs());
-        let master = clock_master(&self.graph, &self.exports);
+        let master = clock_master(&self.graph, &self.nodes, &self.exports);
         let mut endpoints = std::collections::BTreeSet::new();
         let mut inputs = std::collections::BTreeSet::new();
         let mut asio_driver: Option<String> = None;
@@ -282,14 +289,23 @@ impl GraphPreparation {
                 }
                 NodeKind::Source => {
                     let mut device = DeviceOptions::default();
-                    let source = match state.source.as_ref().ok_or_else(|| {
-                        PreparationFailure::at_with_kind(
-                            node.id(),
-                            EditFailureKind::SourceUnbound,
-                            "The Source node is not bound to an input source",
-                        )
-                    })? {
-                        InputSelection::Physical { endpoint_id } => {
+                    let source = match state.source.as_ref() {
+                        None => {
+                            preparation_faults.push(GraphFault {
+                                subject: GraphSubject::Node(node.id()),
+                                cause: crate::service::fault_causes::SOURCE_UNBOUND.into(),
+                                hint: Some(
+                                    crate::service::fault_causes::edit_hint(
+                                        EditFailureKind::SourceUnbound,
+                                    )
+                                    .into(),
+                                ),
+                            });
+                            InputSource::Software {
+                                name: UNBOUND_SOFTWARE_NAME.into(),
+                            }
+                        }
+                        Some(InputSelection::Physical { endpoint_id }) => {
                             if !inputs.insert(endpoint_id) {
                                 return Err(PreparationFailure::at_with_kind(
                                     node.id(),
@@ -309,7 +325,7 @@ impl GraphPreparation {
                             }
                             InputSource::Physical(pinned(endpoint_id))
                         }
-                        InputSelection::Tone { frequency_hz } => InputSource::Software {
+                        Some(InputSelection::Tone { frequency_hz }) => InputSource::Software {
                             name: format!("moiren:tone:{frequency_hz}"),
                         },
                     };
@@ -320,37 +336,53 @@ impl GraphPreparation {
                     })
                 }
                 NodeKind::Sink => {
-                    let endpoint = state.output_endpoint_id.as_ref().ok_or_else(|| {
-                        PreparationFailure::at_with_kind(
-                            node.id(),
-                            EditFailureKind::SinkUnbound,
-                            "The Sink node is not bound to an output device",
-                        )
-                    })?;
-                    if !endpoints.insert(endpoint.clone()) {
-                        return Err(PreparationFailure::at_with_kind(
-                            node.id(),
-                            EditFailureKind::SharedDevice,
-                            "Multiple Sink nodes are bound to the same device",
-                        ));
-                    }
-                    let clock_role = if Some(node.id()) == master {
-                        ClockRole::Master
-                    } else {
-                        ClockRole::Follower
+                    let (target, device) = match state.output_endpoint_id.as_ref() {
+                        None => {
+                            preparation_faults.push(GraphFault {
+                                subject: GraphSubject::Node(node.id()),
+                                cause: crate::service::fault_causes::SINK_UNBOUND.into(),
+                                hint: Some(
+                                    crate::service::fault_causes::edit_hint(
+                                        EditFailureKind::SinkUnbound,
+                                    )
+                                    .into(),
+                                ),
+                            });
+                            (
+                                OutputTarget::Software {
+                                    name: UNBOUND_SOFTWARE_NAME.into(),
+                                },
+                                DeviceOptions::default(),
+                            )
+                        }
+                        Some(endpoint) => {
+                            if !endpoints.insert(endpoint.clone()) {
+                                return Err(PreparationFailure::at_with_kind(
+                                    node.id(),
+                                    EditFailureKind::SharedDevice,
+                                    "Multiple Sink nodes are bound to the same device",
+                                ));
+                            }
+                            let clock_role = if Some(node.id()) == master {
+                                ClockRole::Master
+                            } else {
+                                ClockRole::Follower
+                            };
+                            let mut device = settings.effective_output(endpoint).device_options(
+                                physical_backend(endpoint, node.id())?,
+                                settings.processing.sample_rate,
+                                clock_role,
+                            );
+                            if device.period_frames.is_none()
+                                && let Some(frames) = profile_buffer
+                            {
+                                device.period_frames = Some(frames);
+                            }
+                            (OutputTarget::Physical(pinned(endpoint)), device)
+                        }
                     };
-                    let mut device = settings.effective_output(endpoint).device_options(
-                        physical_backend(endpoint, node.id())?,
-                        settings.processing.sample_rate,
-                        clock_role,
-                    );
-                    if device.period_frames.is_none()
-                        && let Some(frames) = profile_buffer
-                    {
-                        device.period_frames = Some(frames);
-                    }
                     NodeConfig::Output(OutputConfig {
-                        target: OutputTarget::Physical(pinned(endpoint)),
+                        target,
                         channels: node.channels(),
                         device,
                     })
@@ -411,7 +443,7 @@ impl GraphPreparation {
                         })
                     }
                     Err(cause) => {
-                        plugin_faults.push(GraphFault {
+                        preparation_faults.push(GraphFault {
                             subject: GraphSubject::Node(node.id()),
                             cause: cause.into(),
                             hint: None,

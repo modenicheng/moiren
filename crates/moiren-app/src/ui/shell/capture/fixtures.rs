@@ -113,6 +113,7 @@ pub(super) fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime>
     }))?;
     let handle = service.handle();
     let mut graph = ServiceGraph::default();
+    let base_nodes = graph.snapshot_ref().graph.nodes().len();
     let processors: &[NodeKind] = if graph_cards {
         &[
             NodeKind::Compressor,
@@ -143,7 +144,7 @@ pub(super) fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime>
     graph
         .edit(GraphEdit::Disconnect(edge.id()))
         .map_err(anyhow::Error::msg)?;
-    for node in snapshot.graph.nodes().iter().skip(4) {
+    for node in snapshot.graph.nodes().iter().skip(base_nodes) {
         graph
             .edit(GraphEdit::Connect {
                 source,

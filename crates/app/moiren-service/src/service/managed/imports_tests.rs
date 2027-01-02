@@ -207,19 +207,19 @@ fn reimporting_the_same_files_counts_duplicates_and_adds_nothing() {
 #[test]
 fn a_non_media_node_or_an_empty_selection_is_a_silent_no_op() {
     let mut rig = Rig::new();
-    // The fixed default chain ships a Gain node: not a media node.
-    let gain = rig
+    // The default graph ships a Source node: not a media node.
+    let source = rig
         .c
         .graph
         .snapshot_ref()
         .graph
         .nodes()
         .iter()
-        .find(|node| node.kind() == NodeKind::Gain)
-        .expect("fixed chain gain")
+        .find(|node| node.kind() == NodeKind::Source)
+        .expect("default source")
         .id();
     rig.request(AppRequest::ImportMedia {
-        node: gain,
+        node: source,
         paths: vec![PathBuf::from("C:\\music\\whatever.mp3")],
     });
     assert!(rig.c.media_imports.is_empty());

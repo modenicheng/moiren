@@ -103,17 +103,11 @@ mod tests {
             })
             .unwrap();
         let before = service.snapshot();
-        let gain = before
-            .graph
-            .nodes()
-            .iter()
-            .find(|node| node.kind() == NodeKind::Gain)
-            .unwrap()
-            .id();
+        let primary_source = before.node_of_kind(NodeKind::Source).unwrap().0.id();
         let other = before.nodes.last().unwrap().id;
         service
             .edit(GraphEdit::SetMixer {
-                node: gain,
+                node: primary_source,
                 state: MixerState {
                     solo: true,
                     gain: 0.5,

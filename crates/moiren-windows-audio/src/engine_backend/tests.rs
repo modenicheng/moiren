@@ -2479,3 +2479,146 @@ fn the_over_budget_window_compares_the_worst_block_with_its_audio_time() {
     // A zero peak (the render clock was missing) is unmeasured, not overdue.
     assert!(!owner::window_over_budget(0, 256, 48_000));
 }
+
+fn unbound_io_project(channels: usize, source: InputSource, target: OutputTarget) -> EngineProject {
+    let mut project = EngineProject::default();
+    let input = project
+        .graph
+        .create_node(NodeKind::Source, channels)
+        .unwrap();
+    let output = project.graph.create_node(NodeKind::Sink, channels).unwrap();
+    project
+        .graph
+        .connect(
+            project.graph.get_node(input).unwrap().outputs()[0].id(),
+            project.graph.get_node(output).unwrap().inputs()[0].id(),
+            Default::default(),
+        )
+        .unwrap();
+    project.nodes.insert(
+        input,
+        NodeConfig::Input(InputConfig {
+            source,
+            channels,
+            device: Default::default(),
+        }),
+    );
+    project.nodes.insert(
+        output,
+        NodeConfig::Output(OutputConfig {
+            target,
+            channels,
+            device: Default::default(),
+        }),
+    );
+    project
+}
+
+#[test]
+fn unbound_software_io_runs_on_the_virtual_clock_without_native_streams() {
+    for (channels, source) in [
+        (
+            2,
+            InputSource::Software {
+                name: "moiren:tone:440".into(),
+            },
+        ),
+        (
+            1,
+            InputSource::Software {
+                name: UNBOUND_SOFTWARE_NAME.into(),
+            },
+        ),
+    ] {
+        let project = unbound_io_project(
+            channels,
+            source,
+            OutputTarget::Software {
+                name: UNBOUND_SOFTWARE_NAME.into(),
+            },
+        );
+        let probe = Arc::new(Probe::default());
+        let native = native_devices(Default::default());
+        let backend = backend::<f32>(&probe);
+        let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+        let (host, _rt) = bus.create_host(8).unwrap();
+        let req = request(&project, &host);
+        assert_eq!(validate(&req), Ok(48_000));
+        assert_eq!(requested_clock(&req), Ok(ProjectClock::VirtualRealtime));
+        let cancel = CancellationToken::default();
+        let prepared = backend
+            .prepare_with_native(req, &cancel, &native)
+            .expect("unbound software IO prepares cleanly");
+        assert_eq!(native.probe.opened.load(Ordering::Acquire), 0);
+        let owner = attach(&project, prepared, cancel);
+        owner.activate().unwrap();
+        wait_until(|| owner.timeline().is_some_and(|t| t.frame > 0));
+        assert_eq!(owner.stop_and_join().error, None);
+    }
+}
+
+#[test]
+fn unbound_output_alongside_physical_output_keeps_the_physical_master() {
+    let mut project = unbound_io_project(
+        2,
+        InputSource::Software {
+            name: UNBOUND_SOFTWARE_NAME.into(),
+        },
+        OutputTarget::Software {
+            name: UNBOUND_SOFTWARE_NAME.into(),
+        },
+    );
+    let physical = add_physical_output(&mut project, 2);
+    let probe = Arc::new(Probe::default());
+    let native = native_devices(Default::default());
+    let backend = backend::<f32>(&probe);
+    let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+    let (host, _rt) = bus.create_host(8).unwrap();
+    let req = request(&project, &host);
+    assert_eq!(validate(&req), Ok(48_000));
+    assert_eq!(requested_clock(&req), Ok(ProjectClock::Physical(physical)));
+    let cancel = CancellationToken::default();
+    let prepared = backend
+        .prepare_with_native(req, &cancel, &native)
+        .expect("mixed unbound and physical outputs prepare cleanly");
+    assert_eq!(native.probe.opened.load(Ordering::Acquire), 1);
+    let owner = attach(&project, prepared, cancel);
+    owner.activate().unwrap();
+    wait_until(|| native.probe.started.load(Ordering::Acquire) == 1);
+    owner.cancel();
+    assert_eq!(owner.stop_and_join().error, None);
+}
+
+#[test]
+fn unbound_output_master_and_arbitrary_software_output_are_rejected() {
+    let mut project = unbound_io_project(
+        2,
+        InputSource::Software {
+            name: UNBOUND_SOFTWARE_NAME.into(),
+        },
+        OutputTarget::Software {
+            name: UNBOUND_SOFTWARE_NAME.into(),
+        },
+    );
+    let sink = project
+        .graph
+        .nodes()
+        .iter()
+        .find(|n| n.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    if let Some(NodeConfig::Output(output)) = project.nodes.get_mut(&sink) {
+        output.device.clock_role = ClockRole::Master;
+    }
+    let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+    let (host, _rt) = bus.create_host(8).unwrap();
+    assert!(validate(&request(&project, &host)).is_err());
+
+    if let Some(NodeConfig::Output(output)) = project.nodes.get_mut(&sink) {
+        output.device.clock_role = ClockRole::Follower;
+        output.target = OutputTarget::Software {
+            name: "other".into(),
+        };
+    }
+    assert!(validate(&request(&project, &host)).is_err());
+}

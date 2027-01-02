@@ -231,6 +231,20 @@ fn usbip_export_can_close_and_reopen_while_an_invalid_candidate_keeps_the_old_gr
         kind: NodeKind::Sink,
         channels: 2,
     }));
+    let duplicate_sink = rig
+        .c
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: duplicate_sink,
+        endpoint_id: "output".into(),
+    }));
     playback.enabled = false;
     rig.request(AppRequest::EditGraph(GraphEdit::SetExports(vec![
         playback.clone(),
@@ -831,8 +845,22 @@ fn invalid_graph_with_missing_export_adapter_keeps_the_active_revision() {
     let active = rig.c.graph.snapshot_ref().active_revision;
     let generation = rig.c.core.generation();
     rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
-        kind: NodeKind::Source,
+        kind: NodeKind::Sink,
         channels: 2,
+    }));
+    let duplicate_sink = rig
+        .c
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: duplicate_sink,
+        endpoint_id: "output".into(),
     }));
     rig.request(AppRequest::ApplyGraph);
     rig.tick();
@@ -861,9 +889,24 @@ fn invalid_export_candidate_keeps_the_confirmed_admission_before_commit() {
             .count()
     };
     let before = gate_calls();
-    rig.request(AppRequest::EditGraph(GraphEdit::ClearBinding(
-        rig.node(NodeKind::Sink),
-    )));
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Sink,
+        channels: 2,
+    }));
+    let duplicate_sink = rig
+        .c
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: duplicate_sink,
+        endpoint_id: "output".into(),
+    }));
     rig.request(AppRequest::ApplyGraph);
     assert_eq!(
         adapter.revision.load(Ordering::Acquire),
@@ -895,11 +938,26 @@ fn invalid_start_candidate_keeps_the_confirmed_export_admission() {
     rig.wait(|r| r.c.exports.statuses(&r.c.graph.snapshot())[0].gate_open);
     let active = rig.c.graph.snapshot().active_revision;
     let revision = adapter.revision.load(Ordering::Acquire);
-    // Start configures only the primary IO pair. This additional unbound sink
-    // is legal editable topology but cannot be prepared as an Engine project.
+    // Start configures only the primary IO pair. A second sink bound to the
+    // same physical output device is legal editable topology but cannot be
+    // prepared as an Engine project.
     rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
         kind: NodeKind::Sink,
         channels: 2,
+    }));
+    let duplicate_sink = rig
+        .c
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: duplicate_sink,
+        endpoint_id: "output".into(),
     }));
     rig.request(AppRequest::Start(SessionSpec {
         source: InputSelection::Tone {
@@ -921,7 +979,7 @@ fn invalid_start_candidate_keeps_the_confirmed_export_admission() {
 }
 
 #[test]
-fn asio_automatic_startup_stays_idle_until_a_driver_is_explicitly_bound() {
+fn asio_automatic_startup_runs_unbound_graph_until_a_driver_is_explicitly_bound() {
     let mut rig = Rig::new();
     rig.c.audio_settings.backend = AudioBackend::Asio;
     rig.driver.automatic_startup = true;
@@ -954,19 +1012,23 @@ fn asio_automatic_startup_stays_idle_until_a_driver_is_explicitly_bound() {
         .try_reserve()
         .unwrap()
         .send_or_dispose(Completion::Catalog(Ok(catalog)), drop);
-    rig.tick();
-    assert!(rig.driver.owner.is_none());
+    rig.wait(|rig| rig.c.core.phase() == SessionPhase::Running);
     assert!(!rig.driver.automatic_startup);
-    assert_eq!(rig.c.core.phase(), SessionPhase::Idle);
-    assert_eq!(rig.state.prepares.load(Ordering::SeqCst), 0);
+    assert!(rig.driver.owner.is_some());
+    assert!(rig.c.core.desired().is_none());
+    let sink = rig.node(NodeKind::Sink);
+    let snapshot = rig.c.graph.snapshot();
     assert!(
-        rig.c
-            .graph
-            .snapshot()
+        snapshot
             .nodes
             .iter()
             .all(|node| node.output_endpoint_id.is_none())
     );
+    assert!(snapshot.last_error.is_none());
+    assert_eq!(snapshot.active_revision, Some(snapshot.candidate_revision));
+    assert!(snapshot.faults.iter().any(|fault| {
+        fault.subject == GraphSubject::Node(sink) && fault.cause == fault_causes::SINK_UNBOUND
+    }));
     rig.request(AppRequest::EditGraph(GraphEdit::BindSource {
         node: rig.node(NodeKind::Source),
         source: InputSelection::Physical {
@@ -974,16 +1036,19 @@ fn asio_automatic_startup_stays_idle_until_a_driver_is_explicitly_bound() {
         },
     }));
     rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
-        node: rig.node(NodeKind::Sink),
+        node: sink,
         endpoint_id: "asio:{second}".into(),
     }));
     rig.request(AppRequest::ApplyGraph);
-    rig.wait(|rig| rig.c.core.phase() == SessionPhase::Running);
-    assert_eq!(rig.state.starts.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        rig.c.core.desired().unwrap().output_endpoint_id,
-        "asio:{second}"
-    );
+    rig.wait(|rig| {
+        rig.c.core.phase() == SessionPhase::Running
+            && rig
+                .c
+                .core
+                .desired()
+                .is_some_and(|spec| spec.output_endpoint_id == "asio:{second}")
+    });
+    assert!(rig.c.graph.snapshot_ref().faults.is_empty());
 }
 
 #[test]
@@ -1197,7 +1262,7 @@ fn effective_source_topics_follow_the_confirmed_dynamics_nodes() {
     }));
     let limiter = rig.node(NodeKind::Limiter);
     let graph = rig.c.graph.snapshot().graph;
-    let pan = rig.node(NodeKind::Pan);
+    let source = rig.node(NodeKind::Source);
     let sink = rig.node(NodeKind::Sink);
     let edge = graph
         .edges()
@@ -1205,7 +1270,7 @@ fn effective_source_topics_follow_the_confirmed_dynamics_nodes() {
         .find(|edge| edge.dst() == sink)
         .unwrap();
     rig.request(AppRequest::EditGraph(GraphEdit::Disconnect(edge.id())));
-    for (from, to) in [(pan, limiter), (limiter, sink)] {
+    for (from, to) in [(source, limiter), (limiter, sink)] {
         rig.request(AppRequest::EditGraph(GraphEdit::Connect {
             source: graph.get_node(from).unwrap().outputs()[0].id(),
             destination: graph.get_node(to).unwrap().inputs()[0].id(),
@@ -1254,22 +1319,22 @@ fn effective_source_topics_follow_the_confirmed_dynamics_nodes() {
 fn each_strip_publishes_its_own_post_fader_level_only_on_demand() {
     let mut rig = Rig::new();
     rig.start();
-    let gain = rig.node(NodeKind::Gain);
-    let pan = rig.node(NodeKind::Pan);
+    let input = rig.node(NodeKind::Source);
+    let sink = rig.node(NodeKind::Sink);
     let deadline = Instant::now() + Duration::from_secs(8);
-    while !rig.c.signals.topics.node_levels.contains_key(&gain) {
+    while !rig.c.signals.topics.node_levels.contains_key(&input) {
         assert!(Instant::now() < deadline);
         rig.tick();
     }
-    let source = rig.c.signals.topics.node_levels[&gain].clone();
+    let source = rig.c.signals.topics.node_levels[&input].clone();
     assert_eq!(source.business_subscribers(), 0);
     assert_eq!(
-        rig.c.signals.topics.node_levels[&pan].business_subscribers(),
+        rig.c.signals.topics.node_levels[&sink].business_subscribers(),
         0
     );
     let lease = source.subscribe();
     rig.request(AppRequest::EditGraph(GraphEdit::SetMixer {
-        node: gain,
+        node: input,
         state: crate::service::MixerState {
             gain: 0.5,
             ..Default::default()
@@ -1290,12 +1355,12 @@ fn each_strip_publishes_its_own_post_fader_level_only_on_demand() {
         }
         assert!(
             Instant::now() < deadline,
-            "gain strip must publish its actual post-fader samples: {:?}",
+            "source strip must publish its actual post-fader samples: {:?}",
             rig.c.graph.snapshot().last_error
         );
     }
     assert_eq!(
-        rig.c.signals.topics.node_levels[&pan].business_subscribers(),
+        rig.c.signals.topics.node_levels[&sink].business_subscribers(),
         0
     );
     drop(lease);
@@ -1319,7 +1384,7 @@ fn spectrum_rig(kind: NodeKind, tone_hz: usize) -> (Rig, moiren_core::graph::Nod
     }));
     let spectrum = rig.node(kind);
     let snapshot = rig.c.graph.snapshot();
-    let pan = rig.node(NodeKind::Pan);
+    let source = rig.node(NodeKind::Source);
     let sink = rig.node(NodeKind::Sink);
     let final_edge = snapshot
         .graph
@@ -1329,7 +1394,7 @@ fn spectrum_rig(kind: NodeKind, tone_hz: usize) -> (Rig, moiren_core::graph::Nod
         .unwrap()
         .id();
     rig.request(AppRequest::EditGraph(GraphEdit::Disconnect(final_edge)));
-    for (source, destination) in [(pan, spectrum), (spectrum, sink)] {
+    for (source, destination) in [(source, spectrum), (spectrum, sink)] {
         rig.request(AppRequest::EditGraph(GraphEdit::Connect {
             source: snapshot.graph.get_node(source).unwrap().outputs()[0].id(),
             destination: snapshot.graph.get_node(destination).unwrap().inputs()[0].id(),
@@ -1695,7 +1760,10 @@ fn clearing_the_primary_source_binding_fails_on_the_node_and_repairs_cleanly() {
     // The always-on session keeps running: the rejection lands on the node
     // it names instead of stopping audio.
     rig.wait(|r| {
-        r.c.core.phase() == SessionPhase::Running && !r.c.graph.snapshot().faults.is_empty()
+        let graph = r.c.graph.snapshot();
+        r.c.core.phase() == SessionPhase::Running
+            && graph.active_revision == Some(graph.candidate_revision)
+            && !graph.faults.is_empty()
     });
     let snapshot = rig.c.graph.snapshot();
     assert!(
@@ -1722,7 +1790,11 @@ fn clearing_the_primary_source_binding_fails_on_the_node_and_repairs_cleanly() {
     }));
     rig.wait(|r| r.c.graph.snapshot().faults.is_empty());
     rig.request(AppRequest::ApplyGraph);
-    rig.wait(|r| r.c.core.phase() == SessionPhase::Running);
+    rig.wait(|r| {
+        let graph = r.c.graph.snapshot();
+        r.c.core.phase() == SessionPhase::Running
+            && graph.active_revision == Some(graph.candidate_revision)
+    });
 }
 
 #[test]
@@ -1787,7 +1859,7 @@ fn solo_edits_fan_out_live_strip_mutes_to_parallel_sources() {
 fn overflowing_live_parameter_queue_counts_the_dropped_update() {
     let mut r = Rig::new();
     r.start();
-    let node = r.node(NodeKind::Gain);
+    let node = r.node(NodeKind::Sink);
     // Pre-fill the bounded 64-slot queue, then submit one more target: the
     // drop is counted as a cumulative fact without changing the queue policy.
     r.driver.unsent = vec![
@@ -1838,10 +1910,13 @@ fn late_topology_activation_preserves_newer_parameter_apply_ack_barrier() {
     r.request(AppRequest::ApplyGraph);
     r.wait(|r| r.state.prepares.load(Ordering::SeqCst) >= 2);
     let topology_revision = r.c.graph.snapshot().candidate_revision;
-    let gain = r.node(NodeKind::Gain);
-    r.request(AppRequest::EditGraph(GraphEdit::SetGain {
-        node: gain,
-        gain: 0.25,
+    let sink = r.node(NodeKind::Sink);
+    r.request(AppRequest::EditGraph(GraphEdit::SetMixer {
+        node: sink,
+        state: crate::service::MixerState {
+            gain: 0.25,
+            ..Default::default()
+        },
     }));
     r.request(AppRequest::ApplyGraph);
     let parameter_revision = r.c.graph.snapshot().candidate_revision;
@@ -1895,10 +1970,13 @@ fn late_topology_activation_cannot_regress_completed_newer_parameter_apply() {
     }));
     r.request(AppRequest::ApplyGraph);
     r.wait(|r| r.state.prepares.load(Ordering::SeqCst) >= 2);
-    let gain = r.node(NodeKind::Gain);
-    r.request(AppRequest::EditGraph(GraphEdit::SetGain {
-        node: gain,
-        gain: 0.25,
+    let sink = r.node(NodeKind::Sink);
+    r.request(AppRequest::EditGraph(GraphEdit::SetMixer {
+        node: sink,
+        state: crate::service::MixerState {
+            gain: 0.25,
+            ..Default::default()
+        },
     }));
     r.request(AppRequest::ApplyGraph);
     let parameter_revision = r.c.graph.snapshot().candidate_revision;
@@ -1971,10 +2049,13 @@ fn queued_same_structure_apply_requires_acks_despite_an_older_observer_basis() {
     }));
     r.request(AppRequest::ApplyGraph);
     r.tick_with_budget(no_parameter_submissions);
-    let gain = r.node(NodeKind::Gain);
-    r.request(AppRequest::EditGraph(GraphEdit::SetGain {
-        node: gain,
-        gain: 0.25,
+    let sink = r.node(NodeKind::Sink);
+    r.request(AppRequest::EditGraph(GraphEdit::SetMixer {
+        node: sink,
+        state: crate::service::MixerState {
+            gain: 0.25,
+            ..Default::default()
+        },
     }));
     r.request(AppRequest::ApplyGraph);
     r.tick_with_budget(no_parameter_submissions);
@@ -2078,7 +2159,8 @@ fn repeated_same_candidate_apply_keeps_its_own_future_target_ack_barrier() {
         no_parameter_submissions,
     );
     let first = r.driver.confirm_parameters.unwrap();
-    assert_eq!(r.driver.confirmation_values.len(), 34);
+    let total = r.driver.confirmation_values.len();
+    assert!(total > 1);
     assert!(r.driver.unsent.is_empty());
     // Keep an unsent tail while observing receipts: active-target ACKs may
     // finish at any time, and future-only targets do not retain the barrier.
@@ -2129,7 +2211,7 @@ fn repeated_same_candidate_apply_keeps_its_own_future_target_ack_barrier() {
         repeated.id,
         r.driver.owner.as_ref().unwrap().latest_apply_id
     );
-    assert_eq!(r.driver.confirmation_values.len(), 34);
+    assert_eq!(r.driver.confirmation_values.len(), total);
     r.tick_with_budget(through_target_budget);
     r.wait_with_budget(
         |r| {
@@ -2216,9 +2298,34 @@ fn rejected_compilation_preserves_running_output_and_active_revision() {
 #[test]
 fn node_send_and_stereo_parameters_receive_actual_realtime_acks() {
     let mut r = Rig::new();
-    r.start();
+    let source = r.node(NodeKind::Source);
+    let sink = r.node(NodeKind::Sink);
+    let edge = r.c.graph.snapshot().graph.edges()[0].id();
+    r.c.graph.edit(GraphEdit::Disconnect(edge)).unwrap();
+    r.c.graph
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Gain,
+            channels: 2,
+        })
+        .unwrap();
+    r.c.graph
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Pan,
+            channels: 2,
+        })
+        .unwrap();
     let gain = r.node(NodeKind::Gain);
     let pan = r.node(NodeKind::Pan);
+    let graph = r.c.graph.snapshot().graph;
+    for (from, to) in [(source, gain), (gain, pan), (pan, sink)] {
+        r.c.graph
+            .edit(GraphEdit::Connect {
+                source: graph.get_node(from).unwrap().outputs()[0].id(),
+                destination: graph.get_node(to).unwrap().inputs()[0].id(),
+            })
+            .unwrap();
+    }
+    r.start();
     r.request(AppRequest::EditGraph(GraphEdit::SetGain {
         node: gain,
         gain: 0.5,
@@ -2261,14 +2368,17 @@ fn loaded_document_equal_node_ids_cannot_control_previous_project() {
     r.start();
     let old_host = r.driver.owner.as_ref().unwrap().observer.read().host_id;
     let snapshot = r.c.graph.snapshot();
-    let gain = r.node(NodeKind::Gain);
+    let sink = r.node(NodeKind::Sink);
     r.request(AppRequest::ReplaceGraph {
         graph: snapshot.graph,
         nodes: snapshot.nodes,
     });
-    r.request(AppRequest::EditGraph(GraphEdit::SetGain {
-        node: gain,
-        gain: 0.25,
+    r.request(AppRequest::EditGraph(GraphEdit::SetMixer {
+        node: sink,
+        state: crate::service::MixerState {
+            gain: 0.25,
+            ..Default::default()
+        },
     }));
     for _ in 0..10 {
         r.tick();
@@ -2433,11 +2543,11 @@ fn multiple_inputs_mix_through_bus_and_feed_every_bound_output() {
         }));
     }
     let snapshot = r.c.graph.snapshot();
-    let source = snapshot.graph.nodes()[4].id();
-    let output = snapshot.graph.nodes()[5].id();
-    let bus = snapshot.graph.nodes()[6].id();
+    let source = snapshot.graph.nodes()[2].id();
+    let output = snapshot.graph.nodes()[3].id();
+    let bus = snapshot.graph.nodes()[4].id();
+    let first_source = r.node(NodeKind::Source);
     let first_output = r.node(NodeKind::Sink);
-    let pan = r.node(NodeKind::Pan);
     r.request(AppRequest::EditGraph(GraphEdit::BindSource {
         node: source,
         source: InputSelection::Tone {
@@ -2452,11 +2562,11 @@ fn multiple_inputs_mix_through_bus_and_feed_every_bound_output() {
     r.request(AppRequest::EditGraph(GraphEdit::AddBusInput(bus)));
     let snapshot = r.c.graph.snapshot();
     r.request(AppRequest::EditGraph(GraphEdit::Disconnect(
-        snapshot.graph.edges()[2].id(),
+        snapshot.graph.edges()[0].id(),
     )));
     let ports = [
         (
-            snapshot.graph.get_node(pan).unwrap().outputs()[0].id(),
+            snapshot.graph.get_node(first_source).unwrap().outputs()[0].id(),
             snapshot.graph.get_node(bus).unwrap().inputs()[0].id(),
         ),
         (
@@ -2902,18 +3012,24 @@ fn unchanged_apply_stays_pending_until_its_own_realtime_ack() {
 fn later_live_edit_supersedes_parameter_confirmation_without_replaying_old_value() {
     let mut r = Rig::new();
     r.start();
-    let gain = r.node(NodeKind::Gain);
+    let sink = r.node(NodeKind::Sink);
     let old = r.c.graph.snapshot().active_revision;
     r.state.pause_audio.store(true, Ordering::SeqCst);
-    r.request(AppRequest::EditGraph(GraphEdit::SetGain {
-        node: gain,
-        gain: 0.25,
+    r.request(AppRequest::EditGraph(GraphEdit::SetMixer {
+        node: sink,
+        state: crate::service::MixerState {
+            gain: 0.25,
+            ..Default::default()
+        },
     }));
     r.request(AppRequest::ApplyGraph);
     r.wait(|r| r.driver.confirm_parameters.is_some());
-    r.request(AppRequest::EditGraph(GraphEdit::SetGain {
-        node: gain,
-        gain: 0.75,
+    r.request(AppRequest::EditGraph(GraphEdit::SetMixer {
+        node: sink,
+        state: crate::service::MixerState {
+            gain: 0.75,
+            ..Default::default()
+        },
     }));
     assert_eq!(r.driver.confirm_parameters, None);
     r.state.pause_audio.store(false, Ordering::SeqCst);
@@ -2969,10 +3085,13 @@ fn replacement_document_fences_a_late_previous_project_preparation() {
         graph: snapshot.graph,
         nodes: snapshot.nodes,
     });
-    let gain = r.node(NodeKind::Gain);
-    r.request(AppRequest::EditGraph(GraphEdit::SetGain {
-        node: gain,
-        gain: 0.75,
+    let sink = r.node(NodeKind::Sink);
+    r.request(AppRequest::EditGraph(GraphEdit::SetMixer {
+        node: sink,
+        state: crate::service::MixerState {
+            gain: 0.75,
+            ..Default::default()
+        },
     }));
     r.state.block_update.store(false, Ordering::SeqCst);
     for _ in 0..20 {
@@ -3028,20 +3147,7 @@ fn undo_restored_candidates_rebuild_after_the_debounce() {
 #[test]
 fn auto_apply_reopens_a_failed_session_once_the_fault_is_repaired() {
     let mut rig = Rig::new();
-    // No owner and an unbound default graph: the automatic apply fails on
-    // the nodes instead of opening a host.
-    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
-        kind: NodeKind::Bus,
-        channels: 2,
-    }));
-    let deadline = Instant::now() + Duration::from_millis(400);
-    while Instant::now() < deadline {
-        rig.tick();
-    }
-    rig.wait(|r| r.c.core.phase() == SessionPhase::Failed);
-    assert!(rig.driver.owner.is_none());
-    // Repairing the bindings is itself a structural edit: the always-on
-    // auto-apply re-opens the session without an explicit request.
+    let sink = rig.node(NodeKind::Sink);
     rig.request(AppRequest::EditGraph(GraphEdit::BindSource {
         node: rig.node(NodeKind::Source),
         source: InputSelection::Tone {
@@ -3049,8 +3155,40 @@ fn auto_apply_reopens_a_failed_session_once_the_fault_is_repaired() {
         },
     }));
     rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
-        node: rig.node(NodeKind::Sink),
+        node: sink,
         endpoint_id: "output".into(),
+    }));
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Sink,
+        channels: 2,
+    }));
+    let duplicate_sink = rig
+        .c
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: duplicate_sink,
+        endpoint_id: "output".into(),
+    }));
+    // No owner and a duplicate physical output binding: the automatic apply
+    // fails on the offending node instead of opening a host.
+    let deadline = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < deadline {
+        rig.tick();
+    }
+    rig.wait(|r| r.c.core.phase() == SessionPhase::Failed);
+    assert!(rig.driver.owner.is_none());
+    // Repairing the duplicate binding is itself a structural edit: the
+    // always-on auto-apply re-opens the session without an explicit request.
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: duplicate_sink,
+        endpoint_id: "output-2".into(),
     }));
     rig.wait(|r| r.c.core.phase() == SessionPhase::Running);
     assert!(rig.driver.owner.is_some());
@@ -3190,6 +3328,136 @@ fn automatic_startup_uses_catalog_defaults_once_and_catalog_refreshes_do_not_res
 }
 
 #[test]
+fn automatic_startup_starts_graph_when_no_default_output_is_available() {
+    let catalog = Arc::new(FakeCatalog::filled());
+    catalog.empty.store(true, Ordering::SeqCst);
+    let mut rig = catalog_rig(catalog, true);
+    let sink = rig.node(NodeKind::Sink);
+    rig.tick();
+    rig.wait(|r| r.c.core.phase() == SessionPhase::Running && settled(r));
+    let snapshot = rig.c.graph.snapshot();
+    assert!(snapshot.last_error.is_none());
+    assert!(rig.c.core.desired().is_none());
+    assert!(snapshot.faults.iter().any(|fault| {
+        fault.subject == GraphSubject::Node(sink) && fault.cause == fault_causes::SINK_UNBOUND
+    }));
+
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: sink,
+        endpoint_id: "output".into(),
+    }));
+    rig.wait(|r| r.c.core.phase() == SessionPhase::Running && settled(r));
+    assert!(rig.c.graph.snapshot_ref().faults.is_empty());
+}
+
+#[test]
+fn automatic_resume_starts_restored_project_with_unbound_output() {
+    let document = restored_document(|graph| {
+        let source = graph
+            .snapshot()
+            .node_of_kind(NodeKind::Source)
+            .unwrap()
+            .0
+            .id();
+        let sink = graph
+            .snapshot()
+            .node_of_kind(NodeKind::Sink)
+            .unwrap()
+            .0
+            .id();
+        graph.edit(GraphEdit::ClearBinding(source)).unwrap();
+        graph.edit(GraphEdit::ClearBinding(sink)).unwrap();
+    });
+    let mut rig = resume_rig(Arc::new(FakeCatalog::filled()), document);
+    let source = rig.node(NodeKind::Source);
+    let sink = rig.node(NodeKind::Sink);
+    rig.tick();
+    rig.wait(|r| r.c.core.phase() == SessionPhase::Running && settled(r));
+    let snapshot = rig.c.graph.snapshot();
+    assert!(snapshot.last_error.is_none());
+    assert!(snapshot.faults.iter().any(|fault| {
+        fault.subject == GraphSubject::Node(source) && fault.cause == fault_causes::SOURCE_UNBOUND
+    }));
+    assert!(snapshot.faults.iter().any(|fault| {
+        fault.subject == GraphSubject::Node(sink) && fault.cause == fault_causes::SINK_UNBOUND
+    }));
+
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: sink,
+        endpoint_id: "output".into(),
+    }));
+    rig.wait(|r| {
+        let snapshot = r.c.graph.snapshot_ref();
+        r.c.core.phase() == SessionPhase::Running
+            && settled(r)
+            && !snapshot.faults.iter().any(|fault| {
+                fault.subject == GraphSubject::Node(sink)
+                    && fault.cause == fault_causes::SINK_UNBOUND
+            })
+            && snapshot.faults.iter().any(|fault| {
+                fault.subject == GraphSubject::Node(source)
+                    && fault.cause == fault_causes::SOURCE_UNBOUND
+            })
+    });
+}
+
+#[test]
+fn startup_with_unbound_and_bound_outputs_runs_with_bound_sink_as_clock_master() {
+    let document = restored_document(|graph| {
+        let primary_sink = graph
+            .snapshot()
+            .node_of_kind(NodeKind::Sink)
+            .unwrap()
+            .0
+            .id();
+        graph.edit(GraphEdit::ClearBinding(primary_sink)).unwrap();
+        graph
+            .edit(GraphEdit::AddNode {
+                kind: NodeKind::Sink,
+                channels: 2,
+            })
+            .unwrap();
+        let secondary_sink = graph
+            .snapshot()
+            .graph
+            .nodes()
+            .iter()
+            .rfind(|node| node.kind() == NodeKind::Sink)
+            .unwrap()
+            .id();
+        graph
+            .edit(GraphEdit::BindOutput {
+                node: secondary_sink,
+                endpoint_id: "output".into(),
+            })
+            .unwrap();
+    });
+    let mut rig = resume_rig(Arc::new(FakeCatalog::filled()), document);
+    let primary_sink = rig.node(NodeKind::Sink);
+    let secondary_sink = rig
+        .c
+        .graph
+        .snapshot_ref()
+        .graph
+        .nodes()
+        .iter()
+        .rfind(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    rig.tick();
+    rig.wait(|r| r.c.core.phase() == SessionPhase::Running && settled(r));
+    let snapshot = rig.c.graph.snapshot();
+    assert!(snapshot.last_error.is_none());
+    assert_eq!(
+        clock_master(&snapshot.graph, &snapshot.nodes, &snapshot.exports),
+        Some(secondary_sink)
+    );
+    assert_eq!(snapshot.faults.len(), 1);
+    assert_eq!(snapshot.faults[0].subject, GraphSubject::Node(primary_sink));
+    assert_eq!(snapshot.faults[0].cause, fault_causes::SINK_UNBOUND);
+}
+
+#[test]
 fn desktop_startup_scans_once_while_audio_catalog_and_control_keep_running() {
     use crate::test_harness::{finish_service, wait_for, wait_until};
 
@@ -3321,7 +3589,6 @@ fn restored_document(
     let snapshot = graph.snapshot();
     let source = snapshot.node_of_kind(NodeKind::Source).unwrap().0.id();
     let sink = snapshot.node_of_kind(NodeKind::Sink).unwrap().0.id();
-    let gain = snapshot.node_of_kind(NodeKind::Gain).unwrap().0.id();
     graph
         .edit(GraphEdit::BindSource {
             node: source,
@@ -3337,9 +3604,12 @@ fn restored_document(
         })
         .unwrap();
     graph
-        .edit(GraphEdit::SetGain {
-            node: gain,
-            gain: 0.7,
+        .edit(GraphEdit::SetMixer {
+            node: sink,
+            state: crate::service::MixerState {
+                gain: 0.7,
+                ..Default::default()
+            },
         })
         .unwrap();
     extend(&mut graph);
@@ -3450,7 +3720,10 @@ fn restored_project_resumes_with_its_own_bindings_once_the_catalog_arrives() {
             endpoint_id: "input".into()
         })
     );
-    assert_eq!(snapshot.node_of_kind(NodeKind::Gain).unwrap().1.gain, 0.7);
+    assert_eq!(
+        snapshot.node_of_kind(NodeKind::Sink).unwrap().1.mixer.gain,
+        0.7
+    );
     assert!(snapshot.faults.is_empty());
     assert_eq!(rig.state.starts.load(Ordering::SeqCst), 1);
 }
@@ -4220,17 +4493,23 @@ fn apply_returns_early_while_previous_owner_is_cleaning() {
 fn live_edit_interrupting_confirmation_preserves_other_initial_parameters() {
     let mut r = Rig::new();
     r.start();
-    let gain = r.node(NodeKind::Gain);
-    let pan = r.node(NodeKind::Pan);
+    let source = r.node(NodeKind::Source);
+    let sink = r.node(NodeKind::Sink);
     let old = r.c.graph.snapshot_ref().active_revision;
     r.state.pause_audio.store(true, Ordering::SeqCst);
-    r.request(AppRequest::EditGraph(GraphEdit::SetGain {
-        node: gain,
-        gain: 0.25,
+    r.request(AppRequest::EditGraph(GraphEdit::SetMixer {
+        node: sink,
+        state: crate::service::MixerState {
+            gain: 0.25,
+            ..Default::default()
+        },
     }));
-    r.request(AppRequest::EditGraph(GraphEdit::SetPan {
-        node: pan,
-        pan: -0.5,
+    r.request(AppRequest::EditGraph(GraphEdit::SetMixer {
+        node: source,
+        state: crate::service::MixerState {
+            balance: -0.5,
+            ..Default::default()
+        },
     }));
     r.request(AppRequest::ApplyGraph);
     let no_parameter_submissions = RoundBudget {
@@ -4241,40 +4520,43 @@ fn live_edit_interrupting_confirmation_preserves_other_initial_parameters() {
         |r| r.driver.confirm_parameters.is_some(),
         no_parameter_submissions,
     );
-    let pan_target = ParameterTarget::Node {
-        node: pan,
-        parameter: moiren_engine::processor::Pan::POSITION,
+    let source_balance_target = ParameterTarget::Strip {
+        node: source,
+        parameter: StripParameter::Balance,
     };
     assert!(
         r.driver
             .confirmation_values
             .iter()
-            .any(|(t, v)| *t == pan_target && *v == ParamValue::Float(-0.5)),
-        "pan initial value must be in confirmation_values before interruption"
+            .any(|(t, v)| *t == source_balance_target && *v == ParamValue::Float(-0.5)),
+        "source balance initial value must be in confirmation_values before interruption"
     );
-    // Live edit supersedes Gain only; Pan's initial value must survive.
-    r.request(AppRequest::EditGraph(GraphEdit::SetGain {
-        node: gain,
-        gain: 0.75,
+    // Live edit supersedes Sink strip only; Source balance initial value must survive.
+    r.request(AppRequest::EditGraph(GraphEdit::SetMixer {
+        node: sink,
+        state: crate::service::MixerState {
+            gain: 0.75,
+            ..Default::default()
+        },
     }));
     assert_eq!(r.driver.confirm_parameters, None);
-    let gain_target = ParameterTarget::Node {
-        node: gain,
-        parameter: moiren_engine::processor::Gain::LEVEL,
+    let sink_gain_target = ParameterTarget::Strip {
+        node: sink,
+        parameter: StripParameter::Gain,
     };
     assert!(
         !r.driver
             .confirmation_values
             .iter()
-            .any(|(t, _)| *t == gain_target),
-        "superseded gain initial value must be dropped"
+            .any(|(t, _)| *t == sink_gain_target),
+        "superseded sink gain initial value must be dropped"
     );
     assert!(
         r.driver
             .confirmation_values
             .iter()
-            .any(|(t, v)| *t == pan_target && *v == ParamValue::Float(-0.5)),
-        "unrelated pan initial value must be preserved"
+            .any(|(t, v)| *t == source_balance_target && *v == ParamValue::Float(-0.5)),
+        "unrelated source balance initial value must be preserved"
     );
     assert_eq!(r.c.graph.snapshot_ref().active_revision, old);
     r.state.pause_audio.store(false, Ordering::SeqCst);
@@ -4290,30 +4572,30 @@ fn live_edit_interrupting_confirmation_preserves_other_initial_parameters() {
 fn full_live_queue_keeps_confirmation_values_for_dropped_target() {
     let mut r = Rig::new();
     r.start();
-    let gain = r.node(NodeKind::Gain);
-    let gain_target = ParameterTarget::Node {
-        node: gain,
-        parameter: moiren_engine::processor::Gain::LEVEL,
+    let sink = r.node(NodeKind::Sink);
+    let sink_gain_target = ParameterTarget::Strip {
+        node: sink,
+        parameter: StripParameter::Gain,
     };
     r.driver.confirmation_values.clear();
     r.driver
         .confirmation_values
-        .push_back((gain_target, ParamValue::Float(0.25)));
+        .push_back((sink_gain_target, ParamValue::Float(0.25)));
     let mut dummy_graph = moiren_core::graph::LogicalGraph::new();
     r.driver.unsent = (0..64)
         .map(|_| {
             (
                 ParameterTarget::Strip {
-                    node: dummy_graph.create_node(NodeKind::Pan, 2).unwrap(),
-                    parameter: StripParameter::Gain,
+                    node: dummy_graph.create_node(NodeKind::Bus, 2).unwrap(),
+                    parameter: StripParameter::Balance,
                 },
                 ParamValue::Float(0.5),
             )
         })
         .collect();
     r.driver
-        .submit_parameter(&mut r.c, gain_target, ParamValue::Float(0.75));
+        .submit_parameter(&mut r.c, sink_gain_target, ParamValue::Float(0.75));
     assert_eq!(r.c.control.dropped_parameters, 1);
     assert_eq!(r.driver.confirmation_values.len(), 1);
-    assert_eq!(r.driver.confirmation_values[0].0, gain_target);
+    assert_eq!(r.driver.confirmation_values[0].0, sink_gain_target);
 }

@@ -38,7 +38,7 @@ fn node_library_native_drop_uses_camera_world_position_and_opens_only_node_prope
         });
         render(cx);
         view.update(cx, |shell, cx| {
-            shell.state.read(cx).snapshot.graph.nodes.len() == 5
+            shell.state.read(cx).snapshot.graph.nodes.len() == 3
                 && shell.graph_view.pending_node_spawn.is_none()
         })
     });
@@ -188,7 +188,17 @@ fn graph_binding_chip_opens_the_endpoint_menu_and_binds_from_it(cx: &mut gpui_ki
     // The sink card (last in the default rig) carries an output chip.
     let frame = canvas_frame(&view, cx);
     let sink = view.update(cx, |shell, cx| {
-        shell.state.read(cx).snapshot.graph.graph.nodes()[3].id()
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == moiren_core::graph::NodeKind::Sink)
+            .unwrap()
+            .id()
     });
     let index = frame
         .world

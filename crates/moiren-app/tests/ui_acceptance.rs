@@ -242,7 +242,7 @@ fn large_matrix_keeps_both_headers_visible_while_scrolling(cx: &mut gpui_kit::Te
         projection.poll();
         !projection.pending_request
     });
-    assert_eq!(projection.snapshot.graph.graph.nodes().len(), 20);
+    assert_eq!(projection.snapshot.graph.graph.nodes().len(), 18);
     cx.update(gpui_kit::init);
     let state = cx.new(|_| projection);
     let page = cx.new(|_| PageCell { page: Page::Matrix });

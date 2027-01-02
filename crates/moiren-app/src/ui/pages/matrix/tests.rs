@@ -95,7 +95,7 @@ fn grow_grid(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
     }
     wait_until(Duration::from_secs(3), || {
         view.read_with(cx, |shell, cx| {
-            shell.state.read(cx).snapshot.graph.graph.nodes().len() == 20
+            shell.state.read(cx).snapshot.graph.graph.nodes().len() == 18
         })
     });
     frame(cx);
@@ -477,6 +477,7 @@ fn a_double_click_connects_an_empty_allowed_cell(cx: &mut TestAppContext) {
 fn a_double_click_on_a_self_route_only_selects(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
+    add_spare_gain(&view, cx);
     open_matrix_page(&view, cx);
     let (row, column, source, destination) = find_cell(&view, cx, |graph, source, destination| {
         node_of(graph, source) == node_of(graph, destination)

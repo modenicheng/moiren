@@ -27,7 +27,7 @@ fn graph_port_drag_connects_real_topology_in_both_directions(cx: &mut gpui_kit::
                 state.dispatch(AppRequest::EditGraph(GraphEdit::Disconnect(edge)))
             });
         });
-        wait_for_graph(&view, cx, |graph| graph.graph.edges().len() == 2);
+        wait_for_graph(&view, cx, |graph| graph.graph.edges().is_empty());
         if reverse {
             view.update(cx, |shell, cx| {
                 shell.graph_view.camera.adjusted = false;
@@ -107,46 +107,49 @@ fn graph_port_drag_connects_real_topology_in_both_directions(cx: &mut gpui_kit::
 
 #[gpui_kit::test]
 fn graph_port_drag_onto_occupied_input_displaces_the_old_edge(cx: &mut gpui_kit::TestAppContext) {
+    use moiren_core::graph::NodeKind;
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
+    let gain = add_node(&view, cx, NodeKind::Gain);
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
         shell.chrome.inspector_open = false;
         cx.notify();
     });
     settle_panels(cx);
-    // The default rig wires source -> gain -> pan -> sink; pan's input is
-    // fed by gain. Dragging source's output onto it must reroute pan's
+    // The default graph wires source -> sink; sink's input is occupied by
+    // source. Dragging an added gain's output onto it must reroute sink's
     // input in one step instead of faulting (design 18 A1).
     let frame = canvas_frame(&view, cx);
-    let (source_output, pan_input) = view.update(cx, |shell, cx| {
+    let (gain_output, sink, sink_input) = view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph.graph;
-        let source = &graph.nodes()[0];
-        let pan = &graph.nodes()[2];
-        (source.outputs()[0].id(), pan.inputs()[0].id())
-    });
-    let (source_index, pan_index) = view.update(cx, |shell, cx| {
-        let graph = &shell.state.read(cx).snapshot.graph.graph;
-        let source_node = graph.nodes()[0].id();
-        let pan_node = graph.nodes()[2].id();
+        let sink = graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Sink)
+            .unwrap();
+        let gain_node = graph.get_node(gain).unwrap();
         (
-            frame
-                .world
-                .nodes
-                .iter()
-                .position(|node| node.id == format!("{:?}", source_node))
-                .unwrap(),
-            frame
-                .world
-                .nodes
-                .iter()
-                .position(|node| node.id == format!("{:?}", pan_node))
-                .unwrap(),
+            gain_node.outputs()[0].id(),
+            sink.id(),
+            sink.inputs()[0].id(),
         )
     });
+    let gain_index = frame
+        .world
+        .nodes
+        .iter()
+        .position(|node| node.node_id == Some(gain))
+        .unwrap();
+    let sink_index = frame
+        .world
+        .nodes
+        .iter()
+        .position(|node| node.node_id == Some(sink))
+        .unwrap();
     let position = |anchor: (f32, f32)| frame.bounds.origin + point(px(anchor.0), px(anchor.1));
-    let from = position(frame.nodes[source_index].outputs[0]);
-    let to = position(frame.nodes[pan_index].inputs[0]);
+    let from = position(frame.nodes[gain_index].outputs[0]);
+    let to = position(frame.nodes[sink_index].inputs[0]);
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
     render(cx);
@@ -156,16 +159,16 @@ fn graph_port_drag_onto_occupied_input_displaces_the_old_edge(cx: &mut gpui_kit:
             .graph
             .edges()
             .iter()
-            .any(|edge| edge.src_port() == source_output && edge.dst_port() == pan_input)
+            .any(|edge| edge.src_port() == gain_output && edge.dst_port() == sink_input)
     });
     view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph.graph;
-        assert_eq!(graph.edges().len(), 3);
+        assert_eq!(graph.edges().len(), 1);
         assert!(
             !graph
                 .edges()
                 .iter()
-                .any(|edge| edge.dst_port() == pan_input && edge.src_port() != source_output)
+                .any(|edge| edge.dst_port() == sink_input && edge.src_port() != gain_output)
         );
         assert!(shell.state.read(cx).snapshot.graph.faults.is_empty());
     });
@@ -180,6 +183,22 @@ fn graph_bus_body_adds_inputs_but_port_replaces_and_dragging_off_removes(
     let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     let bus = add_node(&view, cx, NodeKind::Bus);
+    let feeder_a = add_node(&view, cx, NodeKind::Gain);
+    let feeder_b = add_node(&view, cx, NodeKind::Gain);
+    let source = view.read_with(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Source)
+            .unwrap()
+            .id()
+    });
+    let feeders = [source, feeder_a, feeder_b];
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
         shell.chrome.inspector_open = false;
@@ -210,12 +229,12 @@ fn graph_bus_body_adds_inputs_but_port_replaces_and_dragging_off_removes(
         cx.notify();
     });
     settle_panels(cx);
-    let bus_index = |frame: &CanvasFrame| {
+    let node_index = |frame: &CanvasFrame, id| {
         frame
             .world
             .nodes
             .iter()
-            .position(|node| node.node_id == Some(bus))
+            .position(|node| node.node_id == Some(id))
             .unwrap()
     };
     let drag = |cx: &mut VisualTestContext, from, to| {
@@ -244,10 +263,10 @@ fn graph_bus_body_adds_inputs_but_port_replaces_and_dragging_off_removes(
             .input_ports
             .is_empty()
     );
-    for index in 0..2 {
+    for (index, &feeder) in feeders[..2].iter().enumerate() {
         let frame = canvas_frame(&view, cx);
-        let card = frame.nodes[bus_index(&frame)].card;
-        let anchor = frame.nodes[index].outputs[0];
+        let card = frame.nodes[node_index(&frame, bus)].card;
+        let anchor = frame.nodes[node_index(&frame, feeder)].outputs[0];
         drag(
             cx,
             frame.bounds.origin + point(px(anchor.0), px(anchor.1)),
@@ -260,13 +279,18 @@ fn graph_bus_body_adds_inputs_but_port_replaces_and_dragging_off_removes(
         wait_for_graph(&view, cx, |snapshot| routed(snapshot, index + 1));
     }
     let frame = canvas_frame(&view, cx);
-    let bus_index = bus_index(&frame);
+    let bus_index = node_index(&frame, bus);
+    let replacement_index = node_index(&frame, feeders[2]);
     let first = frame.world.nodes[bus_index].input_ports[0].id;
     let second = frame.world.nodes[bus_index].input_ports[1].id;
-    let replacement = frame.world.nodes[2].output_ports[0].id;
+    let replacement = frame.world.nodes[replacement_index].output_ports[0].id;
     let window = |anchor: (f32, f32)| frame.bounds.origin + point(px(anchor.0), px(anchor.1));
     let target = window(frame.nodes[bus_index].inputs[0]);
-    drag(cx, window(frame.nodes[2].outputs[0]), target);
+    drag(
+        cx,
+        window(frame.nodes[replacement_index].outputs[0]),
+        target,
+    );
     wait_for_graph(&view, cx, |snapshot| {
         routed(snapshot, 2)
             && snapshot
@@ -282,37 +306,62 @@ fn graph_bus_body_adds_inputs_but_port_replaces_and_dragging_off_removes(
         routed(snapshot, 1) && snapshot.graph.get_port(first).is_err()
     });
     let frame = canvas_frame(&view, cx);
-    assert_eq!(frame.world.nodes[bus_index].input_ports[0].id, second);
+    assert_eq!(
+        frame.world.nodes[node_index(&frame, bus)].input_ports[0].id,
+        second
+    );
     finish_service(runtime);
 }
 
 #[gpui_kit::test]
 fn graph_connection_drop_on_node_body_connects(cx: &mut gpui_kit::TestAppContext) {
+    use moiren_core::graph::NodeKind;
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
+    let gain = add_node(&view, cx, NodeKind::Gain);
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
         shell.chrome.inspector_open = false;
         cx.notify();
     });
     settle_panels(cx);
-    // Dragging source's output and releasing over the middle of pan's card
-    // must resolve to pan's input and displace the gain -> pan edge, no
-    // port-dot precision required (design 18 A2).
+    // Dragging an added gain's output and releasing over the middle of sink's
+    // card must resolve to sink's input and displace the source -> sink edge,
+    // no port-dot precision required (design 18 A2).
     let frame = canvas_frame(&view, cx);
-    let (source_output, pan_input) = view.update(cx, |shell, cx| {
+    let (gain_output, sink, sink_input) = view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph.graph;
-        let source = &graph.nodes()[0];
-        let pan = &graph.nodes()[2];
-        (source.outputs()[0].id(), pan.inputs()[0].id())
+        let sink = graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Sink)
+            .unwrap();
+        let gain_node = graph.get_node(gain).unwrap();
+        (
+            gain_node.outputs()[0].id(),
+            sink.id(),
+            sink.inputs()[0].id(),
+        )
     });
-    let source_anchor = frame.nodes[0].outputs[0];
-    let pan_card = frame.nodes[2].card;
-    let from = frame.bounds.origin + point(px(source_anchor.0), px(source_anchor.1));
+    let gain_index = frame
+        .world
+        .nodes
+        .iter()
+        .position(|node| node.node_id == Some(gain))
+        .unwrap();
+    let sink_index = frame
+        .world
+        .nodes
+        .iter()
+        .position(|node| node.node_id == Some(sink))
+        .unwrap();
+    let gain_anchor = frame.nodes[gain_index].outputs[0];
+    let sink_card = frame.nodes[sink_index].card;
+    let from = frame.bounds.origin + point(px(gain_anchor.0), px(gain_anchor.1));
     let body = frame.bounds.origin
         + point(
-            px(pan_card.origin.x + pan_card.size.width / 2.),
-            px(pan_card.origin.y + pan_card.size.height / 3.),
+            px(sink_card.origin.x + sink_card.size.width / 2.),
+            px(sink_card.origin.y + sink_card.size.height / 3.),
         );
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(body, Some(MouseButton::Left), Modifiers::default());
@@ -323,16 +372,16 @@ fn graph_connection_drop_on_node_body_connects(cx: &mut gpui_kit::TestAppContext
             .graph
             .edges()
             .iter()
-            .any(|edge| edge.src_port() == source_output && edge.dst_port() == pan_input)
+            .any(|edge| edge.src_port() == gain_output && edge.dst_port() == sink_input)
     });
     view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph.graph;
-        assert_eq!(graph.edges().len(), 3);
+        assert_eq!(graph.edges().len(), 1);
         assert!(
             graph
                 .edges()
                 .iter()
-                .all(|edge| edge.dst_port() != pan_input || edge.src_port() == source_output)
+                .all(|edge| edge.dst_port() != sink_input || edge.src_port() == gain_output)
         );
     });
     finish_service(runtime);
@@ -340,24 +389,54 @@ fn graph_connection_drop_on_node_body_connects(cx: &mut gpui_kit::TestAppContext
 
 #[gpui_kit::test]
 fn graph_connection_cycle_drop_on_node_body_is_rejected(cx: &mut gpui_kit::TestAppContext) {
+    use crate::service::{AppRequest, GraphEdit};
+    use moiren_core::graph::NodeKind;
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
+    let first = add_node(&view, cx, NodeKind::Gain);
+    let second = add_node(&view, cx, NodeKind::Gain);
     view.update(cx, |shell, cx| {
+        let (source, destination) = {
+            let graph = &shell.state.read(cx).snapshot.graph.graph;
+            (
+                graph.get_node(first).unwrap().outputs()[0].id(),
+                graph.get_node(second).unwrap().inputs()[0].id(),
+            )
+        };
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::Connect {
+                source,
+                destination,
+            }));
+        });
         shell.chrome.sidebar_open = false;
         shell.chrome.inspector_open = false;
         cx.notify();
     });
+    wait_for_graph(&view, cx, |graph| graph.graph.edges().len() == 2);
     settle_panels(cx);
-    // Pan's output into gain's body closes pan -> gain -> pan; the hover
-    // verdict is Cycles and the release must not dispatch anything.
+    // Second's output into first's body closes second -> first -> second; the
+    // hover verdict is Cycles and the release must not dispatch anything.
     let frame = canvas_frame(&view, cx);
-    let pan_anchor = frame.nodes[2].outputs[0];
-    let gain_card = frame.nodes[1].card;
-    let from = frame.bounds.origin + point(px(pan_anchor.0), px(pan_anchor.1));
+    let first_index = frame
+        .world
+        .nodes
+        .iter()
+        .position(|node| node.node_id == Some(first))
+        .unwrap();
+    let second_index = frame
+        .world
+        .nodes
+        .iter()
+        .position(|node| node.node_id == Some(second))
+        .unwrap();
+    let second_anchor = frame.nodes[second_index].outputs[0];
+    let first_card = frame.nodes[first_index].card;
+    let from = frame.bounds.origin + point(px(second_anchor.0), px(second_anchor.1));
     let body = frame.bounds.origin
         + point(
-            px(gain_card.origin.x + gain_card.size.width / 2.),
-            px(gain_card.origin.y + gain_card.size.height / 3.),
+            px(first_card.origin.x + first_card.size.width / 2.),
+            px(first_card.origin.y + first_card.size.height / 3.),
         );
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(body, Some(MouseButton::Left), Modifiers::default());
@@ -369,34 +448,32 @@ fn graph_connection_cycle_drop_on_node_body_is_rejected(cx: &mut gpui_kit::TestA
     view.update(cx, |shell, cx| {
         assert!(shell.graph_gestures.connection_drag.is_none());
         assert!(!shell.state.read(cx).pending_request);
-        assert_eq!(shell.state.read(cx).snapshot.graph.graph.edges().len(), 3);
+        assert_eq!(shell.state.read(cx).snapshot.graph.graph.edges().len(), 2);
     });
     finish_service(runtime);
 }
 
 /// Undo outranks a live canvas gesture (audit SD-7; the 11-03 audit's
 /// leftover that undo only cancelled sliders, never `connection_drag`). A
-/// wire dragged off pan's output and held over gain's body would close a
-/// cycle, so its release dispatches nothing on its own — which makes it the
-/// clean probe for "the step took the gesture away": after the journal step
-/// the drag is gone, the release finds nothing to commit, and the undone
+/// wire dragged off gain's output and held over its own body would close a
+/// self-loop, so its release dispatches nothing on its own — which makes it
+/// the clean probe for "the step took the gesture away": after the journal
+/// step the drag is gone, the release finds nothing to commit, and the undone
 /// topology is exactly the step's.
 #[gpui_kit::test]
 fn undo_during_a_connection_drag_cancels_the_gesture(cx: &mut gpui_kit::TestAppContext) {
     use crate::service::{AppRequest, GraphEdit};
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
+    let gain = add_node(&view, cx, moiren_core::graph::NodeKind::Gain);
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
         shell.chrome.inspector_open = false;
         cx.notify();
     });
     settle_panels(cx);
-    // A journaled edit gives the undo something to step back to: the rig's
-    // gain starts at digital zero, so 0.5 is a visible step.
-    let gain = view.update(cx, |shell, cx| {
-        shell.state.read(cx).snapshot.graph.nodes[1].id
-    });
+    // A journaled edit gives the undo something to step back to: a freshly
+    // added gain starts at unity (1.0), so 0.5 is a visible step.
     view.update(cx, |shell, cx| {
         shell.state.update(cx, |state, _| {
             state.dispatch(AppRequest::EditGraph(GraphEdit::SetGain {
@@ -409,9 +486,15 @@ fn undo_during_a_connection_drag_cancels_the_gesture(cx: &mut gpui_kit::TestAppC
         graph.node(gain).is_some_and(|node| node.gain == 0.5)
     });
     let frame = canvas_frame(&view, cx);
-    let pan_anchor = frame.nodes[2].outputs[0];
-    let gain_card = frame.nodes[1].card;
-    let from = frame.bounds.origin + point(px(pan_anchor.0), px(pan_anchor.1));
+    let gain_index = frame
+        .world
+        .nodes
+        .iter()
+        .position(|node| node.node_id == Some(gain))
+        .unwrap();
+    let gain_anchor = frame.nodes[gain_index].outputs[0];
+    let gain_card = frame.nodes[gain_index].card;
+    let from = frame.bounds.origin + point(px(gain_anchor.0), px(gain_anchor.1));
     let body = frame.bounds.origin
         + point(
             px(gain_card.origin.x + gain_card.size.width / 2.),
@@ -433,7 +516,7 @@ fn undo_during_a_connection_drag_cancels_the_gesture(cx: &mut gpui_kit::TestAppC
         view.update(cx, |shell, cx| shell.undo_redo_graph(false, window, cx));
     });
     wait_for_graph(&view, cx, |graph| {
-        graph.node(gain).is_some_and(|node| node.gain == 0.)
+        graph.node(gain).is_some_and(|node| node.gain == 1.)
     });
     view.update(cx, |shell, _| {
         assert!(
@@ -446,7 +529,7 @@ fn undo_during_a_connection_drag_cancels_the_gesture(cx: &mut gpui_kit::TestAppC
     render(cx);
     view.update(cx, |shell, cx| {
         assert!(!shell.state.read(cx).pending_request);
-        assert_eq!(shell.state.read(cx).snapshot.graph.graph.edges().len(), 3);
+        assert_eq!(shell.state.read(cx).snapshot.graph.graph.edges().len(), 1);
     });
     finish_service(runtime);
 }
@@ -457,7 +540,16 @@ fn graph_fader_wheel_track_click_grab_and_reset_leave_camera_unchanged(
 ) {
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
+    let gain_node = add_node(&view, cx, moiren_core::graph::NodeKind::Gain);
     view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(crate::service::AppRequest::EditGraph(
+                crate::service::GraphEdit::SetGain {
+                    node: gain_node,
+                    gain: 0.,
+                },
+            ))
+        });
         shell.chrome.sidebar_open = false;
         shell.chrome.inspector_open = false;
         shell.graph_view.camera = Camera {
@@ -468,20 +560,26 @@ fn graph_fader_wheel_track_click_grab_and_reset_leave_camera_unchanged(
         };
         cx.notify();
     });
+    wait_for_graph(&view, cx, |graph| {
+        graph.node(gain_node).is_some_and(|entry| entry.gain == 0.)
+    });
     settle_panels(cx);
     let before = canvas_frame(&view, cx);
     use crate::ui::pages::graph::graph_canvas::{FaderAxis, KnobControl};
 
-    // The default rig starts its gain fader at digital zero.
-    let dial = before.nodes[1].knobs[0].dial;
+    let gain_index = before
+        .world
+        .nodes
+        .iter()
+        .position(|node| node.node_id == Some(gain_node))
+        .unwrap();
+    // Start the gain fader at digital zero so wheel-up tests stepping off -inf.
+    let dial = before.nodes[gain_index].knobs[0].dial;
     let dial_center = before.bounds.origin
         + point(
             px(dial.origin.x + dial.size.width / 2.),
             px(dial.origin.y + dial.size.height / 2.),
         );
-    let gain_node = view.update(cx, |shell, cx| {
-        shell.state.read(cx).snapshot.graph.nodes[1].id
-    });
     assert_eq!(
         view.update(cx, |shell, cx| shell
             .state
@@ -494,7 +592,7 @@ fn graph_fader_wheel_track_click_grab_and_reset_leave_camera_unchanged(
         0.
     );
     assert_eq!(
-        before.world.nodes[1].knobs.len(),
+        before.world.nodes[gain_index].knobs.len(),
         1,
         "the gain card projects its fader"
     );
@@ -521,7 +619,7 @@ fn graph_fader_wheel_track_click_grab_and_reset_leave_camera_unchanged(
     let axis = FaderAxis::new(
         f32::from(before.bounds.origin.x) + dial.origin.x,
         dial.size.width,
-        before.nodes[1].scale,
+        before.nodes[gain_index].scale,
     );
     let position = |fraction| point(px(axis.center(fraction)), dial_center.y);
     let gain_at = |fraction| 10_f64.powf(KnobControl::GainLevel.value_at(fraction) / 20.);
@@ -592,7 +690,7 @@ fn graph_backspace_removes_selected_node_and_its_edges(cx: &mut gpui_kit::TestAp
     cx.simulate_click(node_position(&frame, 1), Modifiers::default());
     render(cx);
     cx.simulate_keystrokes("backspace");
-    wait_for_graph(&view, cx, |graph| graph.nodes.len() == 3);
+    wait_for_graph(&view, cx, |graph| graph.nodes.len() == 1);
     view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph.graph;
         assert!(
@@ -623,7 +721,7 @@ fn graph_delete_keeps_selection_when_the_service_cannot_queue_it(
     cx.simulate_keystrokes("backspace");
     view.update(cx, |shell, cx| {
         assert_eq!(shell.selection.node, Some(selected));
-        assert_eq!(shell.state.read(cx).snapshot.graph.nodes.len(), 4);
+        assert_eq!(shell.state.read(cx).snapshot.graph.nodes.len(), 2);
         assert!(shell.state.read(cx).dispatch_error.is_some());
     });
 }
@@ -654,7 +752,7 @@ fn graph_backspace_in_node_name_edits_text_without_removing_node(
     });
     cx.simulate_keystrokes("ctrl-a backspace");
     view.update(cx, |shell, cx| {
-        assert_eq!(shell.state.read(cx).snapshot.graph.nodes.len(), 4);
+        assert_eq!(shell.state.read(cx).snapshot.graph.nodes.len(), 2);
         assert!(shell.selection.node.is_some());
         assert_eq!(
             shell.inspector.read(cx).node_name.read(cx).value().as_str(),
@@ -668,10 +766,23 @@ fn graph_backspace_in_node_name_edits_text_without_removing_node(
 fn graph_port_drag_cancel_and_invalid_targets_preserve_topology(cx: &mut gpui_kit::TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
+    let gain = add_node(&view, cx, moiren_core::graph::NodeKind::Gain);
     let frame = canvas_frame(&view, cx);
+    let source_index = frame
+        .world
+        .nodes
+        .iter()
+        .position(|node| !node.output_ports.is_empty() && node.node_id != Some(gain))
+        .unwrap();
+    let gain_index = frame
+        .world
+        .nodes
+        .iter()
+        .position(|node| node.node_id == Some(gain))
+        .unwrap();
     let position = |anchor: (f32, f32)| frame.bounds.origin + point(px(anchor.0), px(anchor.1));
-    let output = position(frame.nodes[0].outputs[0]);
-    let other_output = position(frame.nodes[1].outputs[0]);
+    let output = position(frame.nodes[source_index].outputs[0]);
+    let other_output = position(frame.nodes[gain_index].outputs[0]);
     let background = frame.bounds.origin + point(px(80.), px(20.));
     for target in [
         other_output,
@@ -688,14 +799,14 @@ fn graph_port_drag_cancel_and_invalid_targets_preserve_topology(cx: &mut gpui_ki
         view.update(cx, |shell, cx| {
             assert!(shell.graph_gestures.connection_drag.is_none());
             assert!(!shell.state.read(cx).pending_request);
-            assert_eq!(shell.state.read(cx).snapshot.graph.graph.edges().len(), 3);
+            assert_eq!(shell.state.read(cx).snapshot.graph.graph.edges().len(), 1);
         });
     }
     cx.simulate_mouse_down(output, MouseButton::Left, Modifiers::default());
     render(cx);
     cx.simulate_keystrokes("escape");
     cx.simulate_mouse_up(
-        position(frame.nodes[1].inputs[0]),
+        position(frame.nodes[gain_index].inputs[0]),
         MouseButton::Left,
         Modifiers::default(),
     );
@@ -722,9 +833,9 @@ fn graph_delete_disconnects_selected_wire_without_removing_nodes(
         );
     });
     cx.simulate_keystrokes("delete");
-    wait_for_graph(&view, cx, |graph| graph.graph.edges().len() == 2);
+    wait_for_graph(&view, cx, |graph| graph.graph.edges().is_empty());
     view.update(cx, |shell, cx| {
-        assert_eq!(shell.state.read(cx).snapshot.graph.nodes.len(), 4);
+        assert_eq!(shell.state.read(cx).snapshot.graph.nodes.len(), 2);
         assert!(shell.selection.route.is_none());
     });
     finish_service(runtime);
@@ -734,34 +845,72 @@ fn graph_delete_disconnects_selected_wire_without_removing_nodes(
 fn graph_dragging_an_occupied_input_picks_the_wire_up_to_move_drop_or_restore_it(
     cx: &mut gpui_kit::TestAppContext,
 ) {
+    use crate::service::{AppRequest, GraphEdit};
     use crate::ui::pages::graph::graph_canvas::PortDirection;
+    use moiren_core::graph::NodeKind;
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
-    view.update(cx, |shell, cx| {
-        shell.chrome.sidebar_open = false;
-        shell.chrome.inspector_open = false;
-        cx.notify();
-    });
-    settle_panels(cx);
-    // The default rig wires source -> gain -> pan -> sink.
-    let (source, gain, pan, sink) = view.update(cx, |shell, cx| {
+    let gain_id = add_node(&view, cx, NodeKind::Gain);
+    let (source, gain, sink) = view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph.graph;
-        let node = |index: usize| {
-            let node = &graph.nodes()[index];
+        let info = |id: moiren_core::graph::NodeId| {
+            let node = graph.get_node(id).unwrap();
             (
                 node.id(),
                 node.inputs().first().map(|port| port.id()),
                 node.outputs().first().map(|port| port.id()),
             )
         };
-        (node(0), node(1), node(2), node(3))
+        let source_id = graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Source)
+            .unwrap()
+            .id();
+        let sink_id = graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Sink)
+            .unwrap()
+            .id();
+        (info(source_id), info(gain_id), info(sink_id))
     });
+    // Wire source -> gain -> sink (displacing the default source -> sink).
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::Connect {
+                source: source.2.unwrap(),
+                destination: gain.1.unwrap(),
+            }));
+            state.dispatch(AppRequest::EditGraph(GraphEdit::ConnectReplacing {
+                source: gain.2.unwrap(),
+                destination: sink.1.unwrap(),
+            }));
+        });
+        shell.chrome.sidebar_open = false;
+        shell.chrome.inspector_open = false;
+        cx.notify();
+    });
+    wait_for_graph(&view, cx, |graph| {
+        graph.graph.edges().len() == 2
+            && graph
+                .graph
+                .edges()
+                .iter()
+                .any(|edge| edge.src() == source.0 && edge.dst() == gain.0)
+            && graph
+                .graph
+                .edges()
+                .iter()
+                .any(|edge| edge.src() == gain.0 && edge.dst() == sink.0)
+    });
+    settle_panels(cx);
     let index_of = |frame: &CanvasFrame, id: moiren_core::graph::NodeId| {
         frame
             .world
             .nodes
             .iter()
-            .position(|node| node.id == format!("{id:?}"))
+            .position(|node| node.node_id == Some(id))
             .unwrap()
     };
     let position = |frame: &CanvasFrame, anchor: (f32, f32)| {
@@ -782,11 +931,11 @@ fn graph_dragging_an_occupied_input_picks_the_wire_up_to_move_drop_or_restore_it
 
     // Move: pressing gain's occupied input picks source -> gain up; the
     // drag pulls from source's output and the published frame no longer
-    // paints that wire. Dropping on pan reroutes it there, displacing
-    // gain -> pan, in one edit.
+    // paints that wire. Dropping on sink reroutes it there, displacing
+    // gain -> sink, in one edit.
     let frame = canvas_frame(&view, cx);
     let gain_input = position(&frame, frame.nodes[index_of(&frame, gain.0)].inputs[0]);
-    let pan_input = position(&frame, frame.nodes[index_of(&frame, pan.0)].inputs[0]);
+    let sink_input = position(&frame, frame.nodes[index_of(&frame, sink.0)].inputs[0]);
     cx.simulate_mouse_down(gain_input, MouseButton::Left, Modifiers::default());
     view.update(cx, |shell, _| {
         let drag = shell
@@ -801,7 +950,7 @@ fn graph_dragging_an_occupied_input_picks_the_wire_up_to_move_drop_or_restore_it
             Some(gain.1.unwrap())
         );
     });
-    cx.simulate_mouse_move(pan_input, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_move(sink_input, Some(MouseButton::Left), Modifiers::default());
     render(cx);
     view.update(cx, |shell, _| {
         let frame = shell
@@ -809,7 +958,7 @@ fn graph_dragging_an_occupied_input_picks_the_wire_up_to_move_drop_or_restore_it
             .canvas_frame
             .read()
             .expect("canvas published");
-        assert_eq!(frame.world.wires.len(), 2, "the picked wire paints free");
+        assert_eq!(frame.world.wires.len(), 1, "the picked wire paints free");
         assert!(
             !frame
                 .world
@@ -818,40 +967,29 @@ fn graph_dragging_an_occupied_input_picks_the_wire_up_to_move_drop_or_restore_it
                 .any(|wire| wire.dst_port == gain.1.unwrap())
         );
     });
-    cx.simulate_mouse_up(pan_input, MouseButton::Left, Modifiers::default());
-    wait_for_graph(&view, cx, |graph| graph.graph.edges().len() == 2);
-    assert_eq!(edges(&view, cx), vec![(source.0, pan.0), (pan.0, sink.0)]);
+    cx.simulate_mouse_up(sink_input, MouseButton::Left, Modifiers::default());
+    wait_for_graph(&view, cx, |graph| graph.graph.edges().len() == 1);
+    assert_eq!(edges(&view, cx), vec![(source.0, sink.0)]);
     view.update(cx, |shell, _| {
         assert!(shell.graph_gestures.connection_drag.is_none())
     });
 
-    // Drop: picking pan -> sink up off sink and letting go over empty
-    // canvas disconnects it.
+    // Restore: picking source -> sink up and dropping it back on sink's own
+    // input commits nothing.
     let frame = canvas_frame(&view, cx);
     let sink_input = position(&frame, frame.nodes[index_of(&frame, sink.0)].inputs[0]);
     let void = frame.bounds.origin + point(px(40.), frame.bounds.size.height - px(40.));
     cx.simulate_mouse_down(sink_input, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(void, Some(MouseButton::Left), Modifiers::default());
     render(cx);
-    cx.simulate_mouse_up(void, MouseButton::Left, Modifiers::default());
-    wait_for_graph(&view, cx, |graph| graph.graph.edges().len() == 1);
-    assert_eq!(edges(&view, cx), vec![(source.0, pan.0)]);
-
-    // Restore: picking source -> pan up and dropping it back on pan's own
-    // input commits nothing.
-    let frame = canvas_frame(&view, cx);
-    let pan_input = position(&frame, frame.nodes[index_of(&frame, pan.0)].inputs[0]);
-    cx.simulate_mouse_down(pan_input, MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(void, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_move(sink_input, Some(MouseButton::Left), Modifiers::default());
     render(cx);
-    cx.simulate_mouse_move(pan_input, Some(MouseButton::Left), Modifiers::default());
-    render(cx);
-    cx.simulate_mouse_up(pan_input, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(sink_input, MouseButton::Left, Modifiers::default());
     view.update(cx, |shell, cx| {
         assert!(shell.graph_gestures.connection_drag.is_none());
         assert!(!shell.state.read(cx).pending_request);
     });
-    assert_eq!(edges(&view, cx), vec![(source.0, pan.0)]);
+    assert_eq!(edges(&view, cx), vec![(source.0, sink.0)]);
 
     // An empty input still starts the reverse drag: gain's input onto
     // source's output connects source -> gain.
@@ -872,27 +1010,65 @@ fn graph_dragging_an_occupied_input_picks_the_wire_up_to_move_drop_or_restore_it
     render(cx);
     cx.simulate_mouse_up(source_output, MouseButton::Left, Modifiers::default());
     wait_for_graph(&view, cx, |graph| graph.graph.edges().len() == 2);
-    assert_eq!(
-        edges(&view, cx),
-        vec![(source.0, gain.0), (source.0, pan.0)]
-    );
+    let mut expected = vec![(source.0, gain.0), (source.0, sink.0)];
+    expected.sort();
+    assert_eq!(edges(&view, cx), expected);
+
+    // Drop: picking source -> sink up off sink and letting go over empty
+    // canvas disconnects it.
+    let frame = canvas_frame(&view, cx);
+    let sink_input = position(&frame, frame.nodes[index_of(&frame, sink.0)].inputs[0]);
+    cx.simulate_mouse_down(sink_input, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(void, Some(MouseButton::Left), Modifiers::default());
+    render(cx);
+    cx.simulate_mouse_up(void, MouseButton::Left, Modifiers::default());
+    wait_for_graph(&view, cx, |graph| graph.graph.edges().len() == 1);
+    assert_eq!(edges(&view, cx), vec![(source.0, gain.0)]);
     finish_service(runtime);
 }
 
 #[gpui_kit::test]
 fn port_click_selects_port_and_owner_without_mutating_topology(cx: &mut gpui_kit::TestAppContext) {
+    use crate::service::{AppRequest, GraphEdit};
+    use moiren_core::graph::NodeKind;
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
+    let gain = add_node(&view, cx, NodeKind::Gain);
     view.update(cx, |shell, cx| {
+        let (source_out, gain_in) = {
+            let graph = &shell.state.read(cx).snapshot.graph.graph;
+            let source = graph
+                .nodes()
+                .iter()
+                .find(|node| node.kind() == NodeKind::Source)
+                .unwrap();
+            (
+                source.outputs()[0].id(),
+                graph.get_node(gain).unwrap().inputs()[0].id(),
+            )
+        };
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::Connect {
+                source: source_out,
+                destination: gain_in,
+            }));
+        });
         shell.chrome.sidebar_open = false;
         shell.chrome.inspector_open = false;
         cx.notify();
+    });
+    wait_for_graph(&view, cx, |graph| {
+        graph.graph.edges().iter().any(|edge| edge.dst() == gain)
     });
     settle_panels(cx);
 
     let (edge_before, src_node, src_port, dst_node, dst_port) = view.read_with(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph.graph;
-        let edge = &graph.edges()[0];
+        let edge = graph
+            .edges()
+            .iter()
+            .find(|edge| edge.dst() == gain)
+            .expect("source -> gain edge");
         (
             graph.edges().len(),
             edge.src(),
