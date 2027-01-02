@@ -1969,6 +1969,24 @@ _version: 2
 "Peak %{peak}":
   en: "Peak %{peak}"
   zh-CN: "峰值 %{peak}"
+"60 s":
+  en: 60 s
+  zh-CN: 60 s
+"DSP":
+  en: DSP
+  zh-CN: DSP
+"Moiren":
+  en: Moiren
+  zh-CN: Moiren
+"RT":
+  en: RT
+  zh-CN: RT
+"RT —":
+  en: "RT —"
+  zh-CN: "RT —"
+"RT %{value}":
+  en: "RT %{value}"
+  zh-CN: "RT %{value}"
 "Engine information":
   en: Engine information
   zh-CN: 引擎运行信息

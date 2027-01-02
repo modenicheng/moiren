@@ -46,6 +46,16 @@ exited/recycled process is never silently replaced. Explicit endpoints wait for
 their exact ID; `FollowDefault` retains its role and follows changes to the
 default identity.
 
+Unbound IO travels through the same project nodes under the reserved software
+selector name `moiren:unbound` (`UNBOUND_SOFTWARE_NAME`). An unbound Source
+binds a silent `ConstantSource(0.0)` and an unbound Sink binds a `DiscardSink`,
+so the node stays in the execution plan without opening a native stream.
+Unbound outputs must be `ClockRole::Follower` (validation rejects `Master`),
+and physical master selection only considers `OutputTarget::Physical` outputs,
+so an unbound output never drives the project clock. A graph with no physical
+output, including an all-unbound graph, runs on the QPC virtual clock;
+`io_budget` does not count unbound software IO against the native queue budget.
+
 Graph IO is stereo; the Engine processing rate and sample format are
 project-level (44.1–96 kHz, f32 or f64), and the professional path resamples
 against the 48 kHz native carrier with a precomputed windowed-sinc SRC.
@@ -67,8 +77,8 @@ conversion candidates remain unverified until stream initialization succeeds.
 Physical capture keeps its existing
 native-layout handling and clock adaptation after this boundary; process capture
 keeps its existing fixed 48 kHz virtual path.
-Every output has its own sink; exactly one master drives Engine and bounded
-follower bridges adapt independent device clocks. Duplicate resolved endpoints
+Every physical output has its own sink; exactly one physical master drives
+Engine and bounded follower bridges adapt independent device clocks. Duplicate resolved endpoints
 and missing/multiple masters are rejected. Explicit hardware-rate intent is
 checked against the endpoint mix rate, not a converted client's rate. Shared
 mode never reconfigures that endpoint. Custom input budgets still require
@@ -97,9 +107,11 @@ sink guards; arbitrary candidates that omit any protected sink reuse are retired
 the current output continues. Successful swaps publish the current revision and
 continuous frame.
 
-Virtual playback and microphone bindings do not own the project clock. A
-missing, preparing or failed virtual device supplies silence or discards
-output at that node. The
+Virtual playback and microphone bindings do not own the project clock, and
+neither do unbound IO bindings: unbound outputs are followers excluded from
+physical master selection, and a graph without a physical output uses the QPC
+virtual clock. A missing, preparing or failed virtual device supplies silence
+or discards output at that node. The
 boundary worker retries against the existing provider and hands a fresh PCM
 carrier to the graph at a block boundary; the old carrier and SRC history are
 not reused. The physical master keeps rendering, or the existing QPC clock
