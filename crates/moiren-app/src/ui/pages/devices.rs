@@ -4,6 +4,7 @@ use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
 use crate::ui::state::{input_rows, is_virtual_endpoint, output_rows, physical_device_row};
 use crate::ui::widgets::layout::{CardShell, NoticeBlock, ReadingColumn, RoutingTag, SectionTitle};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, overlay_scrollbar, scroll_region};
+use crate::ui::widgets::smooth_scroll::SmoothScroll;
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
 use moiren_engine::audio_config::AudioBackend;
@@ -237,13 +238,16 @@ pub(crate) fn mount(
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(
+            .child(SmoothScroll::new(
+                "smooth-scroll-device-list",
+                &shell.devices.device_list_scroll,
                 shell
                     .devices
                     .panel
                     .clone()
-                    .cached(StyleRefinement::default().size_full()),
-            )
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element(),
+            ))
             .child(overlay_scrollbar(
                 &shell.devices.device_list_scroll,
                 "scrollbar-device-list",

@@ -6,6 +6,7 @@ use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
 use crate::ui::shell::preferences::PreferenceMessage;
 use crate::ui::widgets::layout::{CardShell, NoticeBlock, ReadingColumn, SectionTitle};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, overlay_scrollbar};
+use crate::ui::widgets::smooth_scroll::SmoothScroll;
 use controls::*;
 use gpui_kit::base::FocusTrapElement;
 use gpui_kit::base::ScrollbarAxis;
@@ -169,6 +170,26 @@ pub(crate) fn mount(shell: &StudioShell, _window: &Window) -> AnyElement {
             "scrollbar-settings-scroll",
             ScrollbarAxis::Vertical,
         ));
+    let panel: AnyElement = shell
+        .settings
+        .panel
+        .clone()
+        .cached(StyleRefinement::default().size_full())
+        .into_any_element();
+    // The smoothing wrappers are mounted unconditionally: toggling them with
+    // the document/list would move the cached panel to a new element path and
+    // rebuild it a second time in the same notification. An unmounted list
+    // never moves its handle, so its wrapper stays idle.
+    let panel: AnyElement = SmoothScroll::new(
+        "smooth-scroll-settings-licenses",
+        &shell.settings.licenses.scroll(),
+        SmoothScroll::new(
+            "smooth-scroll-settings-plugins-library",
+            &shell.settings.plugins.library_scroll(),
+            panel,
+        ),
+    )
+    .into_any_element();
     if section == Section::Diagnostics && shell.settings.licenses.open.is_some() {
         let licenses_scroll = shell.settings.licenses.scroll();
         if let Some(overlay) =
@@ -192,13 +213,11 @@ pub(crate) fn mount(shell: &StudioShell, _window: &Window) -> AnyElement {
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .child(
-            shell
-                .settings
-                .panel
-                .clone()
-                .cached(StyleRefinement::default().size_full()),
-        )
+        .child(SmoothScroll::new(
+            "smooth-scroll-settings-page",
+            scroll,
+            panel,
+        ))
         .child(overlays)
         .into_any_element()
 }

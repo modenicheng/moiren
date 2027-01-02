@@ -5,6 +5,7 @@
 use super::*;
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
 use crate::ui::widgets::overlay_scrollbar::overlay_scrollbar;
+use crate::ui::widgets::smooth_scroll::SmoothScroll;
 use gpui_kit::base::ScrollbarAxis;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -217,14 +218,16 @@ pub(crate) fn library_host(
             div()
                 .relative()
                 .size_full()
-                .child(
+                .child(SmoothScroll::new(
+                    "smooth-scroll-library-rail",
+                    &shell.library.rail_scroll,
                     shell
                         .library
                         .rail_panel
                         .clone()
                         .cached(StyleRefinement::default().size_full())
                         .into_any_element(),
-                )
+                ))
                 .child(overlay_scrollbar(
                     &shell.library.rail_scroll,
                     "scrollbar-library-rail",
@@ -254,14 +257,30 @@ pub(crate) fn library_host(
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .child(
-                            shell
-                                .library
-                                .panel
-                                .clone()
-                                .cached(StyleRefinement::default().size_full())
-                                .into_any_element(),
-                        )
+                        .child(match shell.library.tab {
+                            LibraryTab::Nodes => SmoothScroll::new(
+                                "smooth-scroll-node-library",
+                                &shell.library.scroll,
+                                shell
+                                    .library
+                                    .panel
+                                    .clone()
+                                    .cached(StyleRefinement::default().size_full())
+                                    .into_any_element(),
+                            )
+                            .into_any_element(),
+                            LibraryTab::Plugins => SmoothScroll::new(
+                                "smooth-scroll-plugin-browser",
+                                &shell.library.plugin_scroll,
+                                shell
+                                    .library
+                                    .panel
+                                    .clone()
+                                    .cached(StyleRefinement::default().size_full())
+                                    .into_any_element(),
+                            )
+                            .into_any_element(),
+                        })
                         .when(shell.library.tab == LibraryTab::Nodes, |d| {
                             d.child(overlay_scrollbar(
                                 &shell.library.scroll,

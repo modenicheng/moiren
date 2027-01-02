@@ -17,6 +17,7 @@ use crate::ui::shell::hot::{HotLayerView, HotSurface, MeterTracks};
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
 use crate::ui::shell::sidebar::{self, Side};
 use crate::ui::widgets::overlay_scrollbar::overlay_scrollbar;
+use crate::ui::widgets::smooth_scroll::SmoothScroll;
 use gpui_kit::base::ScrollbarAxis;
 
 /// The inspector panel behind a [`PanelHost`]: rebuilt only when its inputs
@@ -596,10 +597,17 @@ impl Render for InspectorView {
             .relative()
             .size_full()
             .child(
-                self.panel
-                    .clone()
-                    .cached(StyleRefinement::default().size_full())
-                    .into_any_element(),
+                SmoothScroll::new(
+                    "smooth-scroll-inspector-panel",
+                    &self.scroll,
+                    self.panel
+                        .clone()
+                        .cached(StyleRefinement::default().size_full())
+                        .into_any_element(),
+                )
+                // The cached panel's host observes the shell, not this view:
+                // notify the shell so its scroll key rebuilds the panel.
+                .notify_on_frame(shell.entity_id()),
             )
             .child(overlay_scrollbar(
                 &self.scroll,
