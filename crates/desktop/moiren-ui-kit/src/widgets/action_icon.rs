@@ -82,6 +82,8 @@ pub enum ActionIcon {
     Loader,
     Music,
     PlaylistAdd,
+    Filter,
+    DotsVertical,
 }
 
 impl ActionIcon {
@@ -155,6 +157,8 @@ impl ActionIcon {
             Self::Loader => "icons/loader-2.svg",
             Self::Music => "icons/music.svg",
             Self::PlaylistAdd => "icons/playlist-add.svg",
+            Self::Filter => "icons/filter.svg",
+            Self::DotsVertical => "icons/dots-vertical.svg",
         }
     }
 

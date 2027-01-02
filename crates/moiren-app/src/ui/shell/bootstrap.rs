@@ -383,7 +383,7 @@ impl StudioShell {
                 show_unsupported: false,
                 replace_target: None,
                 plugin_scroll: UniformListScrollHandle::new(),
-                panel_bounds: Default::default(),
+                popover: None,
             },
             desktop,
             window_state: desktop::capture_window_state(window, Page::Graph),

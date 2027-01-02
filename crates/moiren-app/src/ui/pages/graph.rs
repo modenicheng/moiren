@@ -35,8 +35,10 @@ pub(crate) use playlist_menu::{
 pub(in crate::ui) mod vad_sessions;
 pub(crate) use context_menu::overlay as context_menu_overlay;
 pub(crate) mod page;
-pub(crate) use library::PendingNodeSpawn;
-pub(crate) use library::{library, library_rail};
+pub(crate) use library::{
+    PendingNodeSpawn, library_body, library_header, library_popover_overlay, library_rail,
+    library_tabs, plugin_list_has_rows,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct KnobDrag {
@@ -372,6 +374,7 @@ impl StudioShell {
         let dismissed = self.graph_view.binding_menu.take().is_some()
             | std::mem::take(&mut self.graph_view.playlist_menu).is_some()
             | std::mem::take(&mut self.graph_view.context_menu).is_some()
+            | self.library.popover.take().is_some()
             | std::mem::take(&mut self.graph_gestures.right_press).is_some()
             | std::mem::take(&mut self.chrome.project_menu);
         if cancelled {

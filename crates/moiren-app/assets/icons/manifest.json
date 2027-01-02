@@ -521,6 +521,22 @@
       "collection_version": "3.49.0",
       "license": "MIT",
       "sha256": "afd2fe98e580e1d4e9bf45d88165894b0e683e9141f63c312585d778b73d02c5"
+    },
+    {
+      "file": "filter.svg",
+      "icon": "tabler:filter",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/filter.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "9589610fcea4b716ab065e08e5e36919a6fe119c2a0ee0c4a1dd6ded9942ceca"
+    },
+    {
+      "file": "dots-vertical.svg",
+      "icon": "tabler:dots-vertical",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/dots-vertical.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "01fa68e1a29f9d14a0baf0be7a130ffb1aca28c7ca19d3bde388885161b5cbf8"
     }
   ]
 }

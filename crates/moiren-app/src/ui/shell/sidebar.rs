@@ -22,6 +22,12 @@ pub(crate) enum PluginGroupMode {
     Flat,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum LibraryPopover {
+    Filter { anchor: Bounds<Pixels> },
+    More { anchor: Bounds<Pixels> },
+}
+
 /// The node-library panel behind [`PanelHost`], rebuilt only when its inputs
 /// changed.
 pub(crate) struct LibraryPanel;
@@ -33,6 +39,7 @@ pub(crate) struct LibraryKey {
     compact: bool,
     width: f32,
     tab: LibraryTab,
+    node_search: SharedString,
     plugin_search: SharedString,
     plugin_format: Option<moiren_plugins::spec::PluginFormat>,
     plugin_group: PluginGroupMode,
@@ -40,8 +47,6 @@ pub(crate) struct LibraryKey {
     selected_plugin: Option<String>,
     show_unsupported: bool,
     replace_target: Option<moiren_core::graph::NodeId>,
-    plugin_request_pending: bool,
-    plugin_import_pending: bool,
     scroll: Pixels,
     plugin_scroll: Pixels,
 }
@@ -53,6 +58,7 @@ fn library_key(shell: &StudioShell, cx: &App) -> LibraryKey {
         compact: shell.chrome.compact,
         width: shell.library.width,
         tab: shell.library.tab,
+        node_search: shell.graph_view.node_search.read(cx).value(),
         plugin_search: shell.library.plugin_search.read(cx).value(),
         plugin_format: shell.library.plugin_format,
         plugin_group: shell.library.plugin_group,
@@ -60,8 +66,6 @@ fn library_key(shell: &StudioShell, cx: &App) -> LibraryKey {
         selected_plugin: shell.library.selected_plugin.clone(),
         show_unsupported: shell.library.show_unsupported,
         replace_target: shell.library.replace_target,
-        plugin_request_pending: shell.plugin_scan_action_pending(cx),
-        plugin_import_pending: shell.plugin_import_pending(cx),
         scroll: shell.library.scroll.offset().y,
         plugin_scroll: shell
             .library
@@ -90,7 +94,7 @@ impl CachedPanel for LibraryPanel {
         _window: &mut Window,
         cx: &mut Context<Self::Owner>,
     ) -> AnyElement {
-        super::graph::library(shell, cx).into_any_element()
+        super::graph::library_body(shell, cx).into_any_element()
     }
 
     fn observe_nested(
@@ -169,7 +173,7 @@ pub(crate) struct LibraryState {
     pub(crate) show_unsupported: bool,
     pub(crate) replace_target: Option<moiren_core::graph::NodeId>,
     pub(crate) plugin_scroll: UniformListScrollHandle,
-    pub(crate) panel_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub(crate) popover: Option<LibraryPopover>,
 }
 
 struct LibraryResize;
@@ -232,45 +236,55 @@ pub(crate) fn library_host(
             "library-panel-width",
             shell.chrome.sidebar_open,
             shell.library.width,
-            {
-                let panel_bounds = shell.library.panel_bounds.clone();
-                let measured = shell.library.panel_bounds.get();
-                div()
-                    .relative()
-                    .size_full()
-                    .child(
-                        canvas(
-                            move |bounds, _, _| panel_bounds.set(bounds),
-                            |_, _, _, _| {},
+            div()
+                .id("session-io-panel")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .h_full()
+                .w_full()
+                .bg(theme::surface::PANEL)
+                .border_r_1()
+                .border_color(theme::border::DEFAULT)
+                .child(super::graph::library_tabs(shell, cx))
+                .child(super::graph::library_header(shell, cx))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(
+                            shell
+                                .library
+                                .panel
+                                .clone()
+                                .cached(StyleRefinement::default().size_full())
+                                .into_any_element(),
                         )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .child(
-                        shell
-                            .library
-                            .panel
-                            .clone()
-                            .cached(StyleRefinement::default().size_full())
-                            .into_any_element(),
-                    )
-                    .when(shell.library.tab == LibraryTab::Nodes, |d| {
-                        d.child(library_scroll_overlay(
-                            measured,
-                            &shell.library.scroll,
-                            "scrollbar-node-library",
-                        ))
-                    })
-                    .when(shell.library.tab == LibraryTab::Plugins, |d| {
-                        let base = shell.library.plugin_scroll.0.borrow().base_handle.clone();
-                        d.child(library_scroll_overlay(
-                            measured,
-                            &base,
-                            "scrollbar-plugin-browser",
-                        ))
-                    })
-                    .into_any_element()
-            },
+                        .when(shell.library.tab == LibraryTab::Nodes, |d| {
+                            d.child(overlay_scrollbar(
+                                &shell.library.scroll,
+                                "scrollbar-node-library",
+                                ScrollbarAxis::Vertical,
+                            ))
+                        })
+                        .when(
+                            shell.library.tab == LibraryTab::Plugins
+                                && super::graph::plugin_list_has_rows(shell, cx),
+                            |d| {
+                                let base =
+                                    shell.library.plugin_scroll.0.borrow().base_handle.clone();
+                                d.child(overlay_scrollbar(
+                                    &base,
+                                    "scrollbar-plugin-browser",
+                                    ScrollbarAxis::Vertical,
+                                ))
+                            },
+                        ),
+                )
+                .gpui_test_observe()
+                .into_any_element(),
         ))
         .when(shell.chrome.sidebar_open, |host| {
             host.child(
@@ -313,29 +327,6 @@ pub(crate) fn library_host(
                     .into_any_element(),
             ),
         ))
-}
-
-/// Pins a hoisted Library overlay scrollbar to the inner scroll container's
-/// measured vertical bounds while keeping it on the panel's right edge, so
-/// `Scrollbar::viewport_from_layout()` matches the real scrollable viewport.
-fn library_scroll_overlay(
-    panel: Bounds<Pixels>,
-    handle: &ScrollHandle,
-    id: &'static str,
-) -> AnyElement {
-    let sub = handle.bounds();
-    if panel.size.height > px(0.) && sub.size.height > px(0.) {
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .top(sub.top() - panel.top())
-            .h(sub.size.height)
-            .child(overlay_scrollbar(handle, id, ScrollbarAxis::Vertical))
-            .into_any_element()
-    } else {
-        overlay_scrollbar(handle, id, ScrollbarAxis::Vertical).into_any_element()
-    }
 }
 
 pub(in crate::ui) enum Side {
@@ -425,6 +416,9 @@ pub(in crate::ui) fn edge_handle(
                 match side {
                     Side::Left => {
                         shell.chrome.sidebar_open = !shell.chrome.sidebar_open;
+                        if !shell.chrome.sidebar_open {
+                            shell.library.popover = None;
+                        }
                         if shell.chrome.compact && shell.chrome.sidebar_open {
                             shell.chrome.inspector_open = false;
                         }

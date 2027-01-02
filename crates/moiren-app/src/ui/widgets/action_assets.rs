@@ -131,6 +131,10 @@ impl AssetSource for ActionAssets {
             }
             "icons/clear-all.svg" => Some(include_bytes!("../../../assets/icons/clear-all.svg")),
             "icons/music.svg" => Some(include_bytes!("../../../assets/icons/music.svg")),
+            "icons/filter.svg" => Some(include_bytes!("../../../assets/icons/filter.svg")),
+            "icons/dots-vertical.svg" => {
+                Some(include_bytes!("../../../assets/icons/dots-vertical.svg"))
+            }
             "icons/settings.svg" => Some(include_bytes!("../../../assets/icons/settings.svg")),
             "icons/pencil.svg" => Some(include_bytes!("../../../assets/icons/pencil.svg")),
             "icons/trash.svg" => Some(include_bytes!("../../../assets/icons/trash.svg")),
@@ -253,6 +257,8 @@ mod tests {
         ActionIcon::Loader,
         ActionIcon::Music,
         ActionIcon::PlaylistAdd,
+        ActionIcon::Filter,
+        ActionIcon::DotsVertical,
     ];
 
     /// Every icon the node canvas and library can paint must resolve through
