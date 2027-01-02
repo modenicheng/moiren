@@ -198,6 +198,12 @@ impl Element for SmoothScroll {
             // The native listener has already mapped the wheel delta to pixels
             // and applied the container's axes; measure its result.
             let applied = bubble_handle.offset() - before;
+            // A container that could not move on this axis — an unmounted
+            // nested list, or an axis that does not scroll — applied nothing:
+            // leave the native result alone and stay idle.
+            if applied == Point::default() {
+                return;
+            }
             {
                 let mut smooth = state.smooth.borrow_mut();
                 smooth.set_max_offset(now, state.max_offset);
