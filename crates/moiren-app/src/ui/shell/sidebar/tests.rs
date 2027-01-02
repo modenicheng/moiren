@@ -338,67 +338,6 @@ fn library_panel_stays_cached_across_key_neutral_shell_notifications(cx: &mut Te
     finish_service(runtime);
 }
 
-/// The library's session-node list renders from the published snapshot, so a
-/// graph edit must list the new node on the publish's notification alone —
-/// once — and hold the list across further key-neutral notifications.
-#[gpui_kit::test]
-fn library_panel_lists_a_published_node_exactly_once(cx: &mut TestAppContext) {
-    use moiren_core::graph::NodeKind;
-    let (view, cx, runtime) = test_shell(cx);
-    open_graph_page(cx);
-    let before = library_rebuilds(&view, cx);
-    let known = view.update(cx, |shell, cx| session_node_ids(shell, cx));
-
-    view.update(cx, |shell, cx| {
-        shell.state.update(cx, |state, _| {
-            state.dispatch(AppRequest::EditGraph(GraphEdit::AddNode {
-                kind: NodeKind::Eq,
-                channels: 2,
-            }));
-        });
-    });
-    // Land the publish without rendering: `render_frame` refreshes the whole
-    // window and would rebuild every panel regardless of the caches.
-    wait_until(Duration::from_secs(2), || {
-        view.update(cx, |shell, cx| {
-            shell.state.update(cx, |state, _| state.poll());
-            shell.state.read(cx).snapshot.graph.nodes.len() == known.len() + 1
-        })
-    });
-    let added = view
-        .update(cx, |shell, cx| {
-            session_node_ids(shell, cx)
-                .into_iter()
-                .find(|id| !known.contains(id))
-        })
-        .expect("the published node must be projectable");
-    view.update(cx, |_, cx| cx.notify());
-    cached_frame(cx);
-    assert_eq!(
-        library_rebuilds(&view, cx),
-        before + 1,
-        "the publish must rebuild the library exactly once"
-    );
-    // The session-node list sits below the template fold, so presence — not
-    // visibility — is the paint witness for the published row.
-    assert!(cx.update(|window, _| {
-        window
-            .try_find(SharedString::from(format!("locate-{added:?}")))
-            .is_some()
-    }));
-
-    burn_in(&view, |cx| library_rebuilds(&view, cx), cx);
-    let settled = library_rebuilds(&view, cx);
-    view.update(cx, |_, cx| cx.notify());
-    cached_frame(cx);
-    assert_eq!(
-        library_rebuilds(&view, cx),
-        settled,
-        "a key-neutral notification must replay the cached list"
-    );
-    finish_service(runtime);
-}
-
 fn session_node_ids(
     shell: &StudioShell,
     cx: &mut gpui_kit::App,
@@ -414,64 +353,37 @@ fn session_node_ids(
         .collect()
 }
 
-/// The selected fact the session-node row wrapper carries for tests; the
-/// selected button variant itself is pure paint no snapshot can see.
-fn row_selected(cx: &mut VisualTestContext, id: moiren_core::graph::NodeId) -> Option<bool> {
-    cx.update(|window, _| {
-        window
-            .find(SharedString::from(format!("locate-row-{id:?}")))
-            .selected()
-    })
-}
-
-/// The session-node list styles each row from `selected_node`, so a selection
-/// change with no publish behind it must rebuild the library exactly once and
-/// move the selected style to the newly selected row.
 #[gpui_kit::test]
-fn library_panel_repaints_the_session_selection_without_a_publish(cx: &mut TestAppContext) {
+fn library_scrollbar_overlay_matches_scroll_viewport_bounds(cx: &mut TestAppContext) {
+    use gpui_kit::px;
     let (view, cx, runtime) = test_shell(cx);
     open_graph_page(cx);
-    let nodes = view.update(cx, |shell, cx| session_node_ids(shell, cx));
-    let (first, second) = (nodes[0], nodes[1]);
-
-    view.update(cx, |shell, cx| {
-        shell.selection.node = Some(first);
-        cx.notify();
+    cx.update(|window, cx| {
+        window.resize(size(px(1440.), px(640.)));
+        window.render_frame(cx);
+        window.render_frame(cx);
     });
-    cached_frame(cx);
-    assert_eq!(
-        row_selected(cx, first),
-        Some(true),
-        "the selected row must paint the selected style"
-    );
-    assert_eq!(
-        row_selected(cx, second),
-        Some(false),
-        "unselected rows must not paint the selected style"
-    );
-
-    burn_in(&view, |cx| library_rebuilds(&view, cx), cx);
-    let before = library_rebuilds(&view, cx);
-    view.update(cx, |shell, cx| {
-        shell.selection.node = Some(second);
-        cx.notify();
+    view.update(cx, |_, cx| cx.notify());
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("session-node-list").is_none(),
+            "session node list should be removed from the library"
+        );
+        let panel = window.find("session-io-panel").bounds();
+        let scroll = window.find("node-library-scroll").bounds();
+        let bar = window.find("scrollbar-node-library").bounds();
+        assert!(
+            (bar.top() - scroll.top()).abs() <= px(1.)
+                && (bar.bottom() - scroll.bottom()).abs() <= px(1.)
+                && (bar.size.height - scroll.size.height).abs() <= px(1.),
+            "overlay scrollbar {bar:?} must match scroll viewport {scroll:?}"
+        );
+        assert!(
+            bar.size.height < panel.size.height,
+            "overlay scrollbar {bar:?} must be shorter than full panel {panel:?}"
+        );
     });
-    cached_frame(cx);
-    assert_eq!(
-        library_rebuilds(&view, cx),
-        before + 1,
-        "the selection edit must rebuild the library exactly once"
-    );
-    assert_eq!(
-        row_selected(cx, first),
-        Some(false),
-        "the previous row must lose the selected style"
-    );
-    assert_eq!(
-        row_selected(cx, second),
-        Some(true),
-        "the selected style must follow the selection"
-    );
     finish_service(runtime);
 }
 

@@ -863,12 +863,10 @@ fn editing_toolbar(shell: &StudioShell, this: &Entity<StudioShell>) -> impl Into
     ] {
         let this = this.clone();
         view = view.child(
-            button(id, name)
-                .icon(icon)
-                .icon_only()
-                .variant(ButtonVariant::Ghost)
-                .choice(shell.graph_gestures.hand_tool == hand)
-                .on_click(move |_, _, cx| {
+            crate::ui::ToggleIconButton::new(id, name.clone(), icon)
+                .selected(shell.graph_gestures.hand_tool == hand)
+                .tooltip(name)
+                .on_change(move |_, _, _, cx| {
                     this.update(cx, |s, cx| {
                         s.graph_gestures.hand_tool = hand;
                         cx.notify();
@@ -883,7 +881,7 @@ fn editing_toolbar(shell: &StudioShell, this: &Entity<StudioShell>) -> impl Into
             .h(px(16.))
             .mx(px(theme::SPACE_0_5))
             .rounded_full()
-            .bg(theme::border::DEFAULT),
+            .bg(theme::border::HAIRLINE),
     );
     // Zoom-out · readout · zoom-in reads as a stepper around the percentage;
     // the readout's width is pinned so the stepper never reflows.

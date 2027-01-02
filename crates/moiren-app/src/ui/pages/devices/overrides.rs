@@ -4,6 +4,7 @@ use crate::ui::shell::settings::{Direction, Editor};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use gpui_kit::base::ScrollbarAxis;
 use moiren_i18n::t;
+use moiren_ui_kit::widgets::segmented::{Segment, SegmentedControl};
 
 /// Whether saving the device draft would change this device's stored request.
 /// The override's presence and the effective stream settings are compared, so
@@ -125,8 +126,15 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                     }),
             )
             .child(
-                label(settings::stream_summary(backend, saved_stream))
-                    .font_family(theme::FONT_MONO),
+                div()
+                    .w_full()
+                    .rounded(px(theme::RADIUS_SM))
+                    .bg(theme::surface::CANVAS)
+                    .px(px(theme::SPACE_2))
+                    .py(px(theme::SPACE_1_5))
+                    .text_role(theme::TextRole::MetricSm)
+                    .text_color(theme::fg::SECONDARY)
+                    .child(settings::stream_summary(backend, saved_stream)),
             );
         // Only a draft whose stream differs needs the "what saving will
         // apply" line; creating an override with unchanged values still
@@ -151,15 +159,11 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         let defaults_id = id.to_owned();
         let override_id = id.to_owned();
         requested = requested.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(theme::SPACE_1_5))
-                .child(
-                    button("device-use-defaults", t!("Use defaults"))
-                        .icon(ActionIcon::Restore)
-                        .disabled(shell.settings.editor.busy() || !draft_override)
-                        .on_click(move |_, _, cx| {
+            SegmentedControl::new("device-override-mode")
+                .disabled(shell.settings.editor.busy())
+                .item(
+                    Segment::new(t!("Use defaults"), !draft_override, move |_, _, cx| {
+                        if draft_override {
                             this.update(cx, |shell, cx| {
                                 let draft = &mut shell.settings.editor.device;
                                 if input {
@@ -170,21 +174,17 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                                 draft.changed();
                                 shell.reset_device_buffer_text(cx);
                                 cx.notify();
-                            })
-                        }),
+                            });
+                        }
+                    })
+                    .id("device-use-defaults")
+                    .icon(ActionIcon::Restore),
                 )
-                .child(
-                    button("device-override", t!("Override"))
-                        .icon(ActionIcon::Pencil)
-                        .variant(if draft_override {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
-                        .disabled(shell.settings.editor.busy() || draft_override)
-                        .on_click({
-                            let this = cx.entity();
-                            move |_, _, cx| {
+                .item(
+                    Segment::new(t!("Override"), draft_override, {
+                        let this = cx.entity();
+                        move |_, _, cx| {
+                            if !draft_override {
                                 this.update(cx, |shell, cx| {
                                     settings::device_stream_mut(
                                         &mut shell.settings.editor.device.audio,
@@ -193,9 +193,12 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                                     );
                                     shell.settings.editor.device.changed();
                                     cx.notify();
-                                })
+                                });
                             }
-                        }),
+                        }
+                    })
+                    .id("device-override")
+                    .icon(ActionIcon::Pencil),
                 ),
         );
         if backend == AudioBackend::Asio {

@@ -92,15 +92,14 @@ pub(in crate::ui) fn sink_group_heading(group: SinkGroup, empty: bool) -> Div {
         .h(px(if empty { GROUP_EMPTY_H } else { GROUP_H }))
         .px(px(theme::SPACE_2))
         .border_t_1()
-        .border_color(theme::border::DEFAULT)
+        .border_color(theme::border::HAIRLINE)
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(theme::SPACE_1_5))
-                .text_size(px(theme::TEXT_SM))
+                .text_role(theme::TextRole::LabelStrong)
                 .text_color(theme::fg::PRIMARY)
-                .font_weight(FontWeight::SEMIBOLD)
                 .child(
                     component::Icon::default()
                         .path(icon.path())

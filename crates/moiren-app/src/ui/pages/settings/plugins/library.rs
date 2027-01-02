@@ -6,6 +6,7 @@ use crate::ui::presentation::plugins::{
     channel_summary, class_matches, descriptor_matches, failure_kind, format_name, sandbox_error,
     unsupported_reason,
 };
+use moiren_ui_kit::widgets::segmented::{Segment, SegmentedControl};
 
 // The three-line rows keep the same height so a large catalog only renders
 // the visible entries. Names and paths retain their full text in tooltips.
@@ -89,45 +90,46 @@ pub(super) fn card(
 }
 
 fn filters(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
-    button_row().children(
-        [
-            ("all", t!("All plugins").into_owned(), Filter::All),
-            (
-                "vst3",
-                format_name(PluginFormat::Vst3).into_owned(),
-                Filter::Format(PluginFormat::Vst3),
-            ),
-            (
-                "clap",
-                format_name(PluginFormat::Clap).into_owned(),
-                Filter::Format(PluginFormat::Clap),
-            ),
-            (
-                "vst2",
-                format_name(PluginFormat::Vst2).into_owned(),
-                Filter::Format(PluginFormat::Vst2),
-            ),
-            ("problems", t!("Problems").into_owned(), Filter::Problems),
-        ]
-        .map(|(id, title, filter)| {
-            let this = cx.entity();
-            button(
-                SharedString::from(format!("settings-plugins-filter-{id}")),
+    let mut group = SegmentedControl::new("settings-plugins-filters");
+    for (id, title, filter) in [
+        ("all", t!("All plugins").into_owned(), Filter::All),
+        (
+            "vst3",
+            format_name(PluginFormat::Vst3).into_owned(),
+            Filter::Format(PluginFormat::Vst3),
+        ),
+        (
+            "clap",
+            format_name(PluginFormat::Clap).into_owned(),
+            Filter::Format(PluginFormat::Clap),
+        ),
+        (
+            "vst2",
+            format_name(PluginFormat::Vst2).into_owned(),
+            Filter::Format(PluginFormat::Vst2),
+        ),
+        ("problems", t!("Problems").into_owned(), Filter::Problems),
+    ] {
+        let this = cx.entity();
+        group = group.item(
+            Segment::new(
                 title,
+                filter == shell.settings.plugins.filter,
+                move |_, _, cx| {
+                    this.update(cx, |shell, cx| {
+                        let plugins = &mut shell.settings.plugins;
+                        if plugins.filter != filter {
+                            plugins.filter = filter;
+                            plugins.library_scroll().set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        }
+                    });
+                },
             )
-            .choice(filter == shell.settings.plugins.filter)
-            .on_click(move |_, _, cx| {
-                this.update(cx, |shell, cx| {
-                    let plugins = &mut shell.settings.plugins;
-                    if plugins.filter != filter {
-                        plugins.filter = filter;
-                        plugins.library_scroll().set_offset(point(px(0.), px(0.)));
-                        cx.notify();
-                    }
-                });
-            })
-        }),
-    )
+            .id(SharedString::from(format!("settings-plugins-filter-{id}"))),
+        );
+    }
+    div().w_full().min_w_0().child(group)
 }
 
 fn matching_items(library: &PluginLibrary, filter: Filter, query: &str) -> Vec<Item> {

@@ -216,8 +216,7 @@ pub(crate) fn overlay(
                         .scroll_y()
                         .child(
                             div()
-                                .text_size(px(theme::TEXT_SM))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_role(theme::TextRole::LabelStrong)
                                 .text_color(theme::fg::SECONDARY)
                                 .child(t!("Error details").to_string()),
                         )
@@ -249,8 +248,8 @@ fn fault_row(cause: String, hint: Option<String>) -> AnyElement {
         .text_size(px(theme::TEXT_SM))
         .child(
             div()
+                .text_role(theme::TextRole::LabelStrong)
                 .text_color(theme::status::DANGER)
-                .font_weight(FontWeight::SEMIBOLD)
                 .child(cause),
         );
     if let Some(hint) = hint {

@@ -140,12 +140,12 @@ fn binding_choice_button(
     this: Entity<StudioShell>,
     choice: binding_choices::BindingChoice,
 ) -> impl IntoElement {
-    button(choice.target.key(), choice.label)
-        .variant(ButtonVariant::Ghost)
-        .on_click(move |_, _, cx| {
+    ActionButton::menu_item(choice.target.key(), choice.label, choice.current).on_click(
+        move |_, _, cx| {
             this.update(cx, |shell, cx| {
                 binding_choices::submit(shell, cx, choice.action.clone());
                 cx.notify();
             })
-        })
+        },
+    )
 }

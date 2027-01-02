@@ -7,6 +7,7 @@ use crate::ui::state::UiFailure;
 use crate::ui::widgets::overlay_scrollbar::notify_owner;
 use moiren_engine::node::VirtualEndpointId;
 use moiren_i18n::t;
+use moiren_ui_kit::widgets::segmented::{Segment, SegmentedControl};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -36,7 +37,20 @@ impl ExportControls {
     }
 
     pub(crate) fn new(window: &mut Window, cx: &mut Context<StudioShell>) -> Self {
-        let name = name_input("Moiren Playback", window, cx);
+        let name = cx.new(|cx| {
+            component::input::InputState::new(window, cx).default_value("Moiren Playback")
+        });
+        cx.subscribe(
+            &name,
+            |shell, _, event: &component::input::InputEvent, cx| {
+                if matches!(event, component::input::InputEvent::PressEnter { .. }) {
+                    shell.submit_create_export(cx);
+                } else {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         Self {
             name,
             direction: ExportDirection::Playback,
@@ -46,15 +60,23 @@ impl ExportControls {
     }
 }
 
-fn name_input(
+fn endpoint_name_input(
+    id: VirtualEndpointId,
     value: &str,
     window: &mut Window,
     cx: &mut Context<StudioShell>,
 ) -> Entity<component::input::InputState> {
     let input = cx.new(|cx| component::input::InputState::new(window, cx).default_value(value));
-    cx.subscribe(&input, |_, _, _: &component::input::InputEvent, cx| {
-        cx.notify()
-    })
+    cx.subscribe(
+        &input,
+        move |shell, _, event: &component::input::InputEvent, cx| {
+            if matches!(event, component::input::InputEvent::PressEnter { .. }) {
+                shell.submit_rename_export(id, cx);
+            } else {
+                cx.notify();
+            }
+        },
+    )
     .detach();
     input
 }
@@ -113,19 +135,31 @@ impl StudioShell {
         {
             return;
         }
-        let exports = self.state.read(cx).snapshot.graph.exports.clone();
+        let (pending, exports) = {
+            let state = self.state.read(cx);
+            (state.pending_request, state.snapshot.graph.exports.clone())
+        };
+        if !pending
+            && self
+                .devices
+                .selected_export
+                .is_some_and(|selected| !exports.iter().any(|e| e.endpoint_id == selected))
+        {
+            self.devices.selected_export = None;
+        }
         self.devices
             .export_controls
             .names
             .retain(|id, _| exports.iter().any(|export| export.endpoint_id == *id));
         for export in exports {
+            let id = export.endpoint_id;
             let draft = self
                 .devices
                 .export_controls
                 .names
-                .entry(export.endpoint_id)
+                .entry(id)
                 .or_insert_with(|| NameDraft {
-                    input: name_input(&export.name, window, cx),
+                    input: endpoint_name_input(id, &export.name, window, cx),
                     committed: export.name.clone(),
                 });
             // Keep unsubmitted text through service polls and validation errors.
@@ -138,6 +172,67 @@ impl StudioShell {
                 draft.committed = export.name;
             }
         }
+    }
+
+    pub(super) fn submit_create_export(&mut self, cx: &mut Context<Self>) {
+        let (pending, count) = {
+            let state = self.state.read(cx);
+            (state.pending_request, state.snapshot.graph.exports.len())
+        };
+        if pending || count >= crate::service::MAX_EXPORTS {
+            return;
+        }
+        // Use GPUI's public UUID type; persist its ordered bytes, never a native token.
+        let id = VirtualEndpointId::from_bytes(*gpui_kit::accesskit::Uuid::new_v4().as_bytes());
+        let name = self.devices.export_controls.name.read(cx).value();
+        let result = create_export(
+            &self.state.read(cx).snapshot.graph,
+            id,
+            self.devices.export_controls.direction,
+            &name,
+            self.devices.export_controls.channels,
+        );
+        match result {
+            Ok(mut exports) => {
+                let intent = exports.pop().expect("new device");
+                self.state.update(cx, |state, _| {
+                    state.dispatch(AppRequest::CreateVirtualDevice(intent));
+                });
+                self.devices.selected_export = Some(id);
+                self.open_inspector();
+                cx.notify();
+            }
+            Err(error) => self.dispatch_exports(Err(error), cx),
+        }
+    }
+
+    pub(super) fn submit_rename_export(&mut self, id: VirtualEndpointId, cx: &mut Context<Self>) {
+        let pending = self.state.read(cx).pending_request;
+        if pending {
+            return;
+        }
+        let Some(name) = self
+            .devices
+            .export_controls
+            .names
+            .get(&id)
+            .map(|draft| draft.input.read(cx).value().to_string())
+        else {
+            return;
+        };
+        let unchanged = self
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .exports
+            .iter()
+            .find(|export| export.endpoint_id == id)
+            .is_some_and(|export| export.name == name);
+        if unchanged {
+            return;
+        }
+        self.submit_export_edit(id, IntentEdit::Rename(name), cx);
     }
 
     fn submit_export_edit(
@@ -170,55 +265,69 @@ impl StudioShell {
     }
 }
 
-/// The Exports tab's column: what virtual devices are and how their status
-/// reads (the page's documentation cluster), the creation card, then one
-/// card per device. Help sits with the reading, action warnings sit on the
-/// cards whose actions they qualify.
+/// The Exports tab's master column: page header, compact creation bar, and
+/// clickable device rows that open their configuration & users in the inspector.
 pub(super) fn list(shell: &StudioShell, cx: &Context<StudioShell>) -> Stateful<Div> {
     let state = shell.state.read(cx);
     let snapshot = &state.snapshot;
-    let mut list = div()
-        .id("virtual-export-list")
+    let mut column = div()
+        .id("virtual-export-column")
         .flex()
         .flex_col()
-        .flex_1()
+        .w_full()
         .min_w_0()
         .gap(px(theme::SPACE_3))
-        .overflow_y_scroll()
-        .track_scroll(&shell.devices.exports_scroll)
-        .restrict_scroll_to_axis()
-        .on_scroll_wheel(notify_owner(cx.entity()))
-        .child(heading(t!("Virtual devices")))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(theme::SPACE_1_5))
-                .child(label(t!("Virtual speaker: other apps play into a Moiren input. Virtual microphone: a Moiren output feeds other apps. Choose this device on a Graph input/output node; each IO node belongs to one virtual device.")))
-                .child(label(t!("Virtual devices use usbip-win2. Move applications between virtual inputs in Graph."))),
+                .gap(px(theme::SPACE_1))
+                .child(heading(t!("Virtual devices")))
+                .child(label(t!(
+                    "Create virtual speakers and microphones via usbip-win2, then bind them on Graph nodes."
+                ))),
         )
         .child(creation_controls(shell, cx));
     if snapshot.exports.is_empty() {
-        list = list.child(empty_state(
+        column = column.child(div().py(px(theme::SPACE_4)).child(empty_state(
             "export-list-empty",
             ActionIcon::Volume.path(),
             Some(t!("No virtual devices yet").into()),
             t!("Create one above; it starts unbound."),
-        ));
+        )));
+    } else {
+        let mut rows = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(px(theme::SPACE_2));
+        for status in &snapshot.exports {
+            rows = rows.child(export_row(shell, status, cx));
+        }
+        column = column.child(rows);
     }
-    for status in &snapshot.exports {
-        list = list.child(export_row(shell, status, cx));
-    }
-    list
+    div()
+        .id("virtual-export-list")
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&shell.devices.exports_scroll)
+        .restrict_scroll_to_axis()
+        .on_scroll_wheel(notify_owner(cx.entity()))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .px(px(theme::SPACE_4))
+                .py(px(theme::SPACE_6))
+                .child(ReadingColumn::new().child(column.gpui_test_observe())),
+        )
 }
 
 fn creation_controls(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
     let pending = shell.state.read(cx).pending_request;
-    let mut choices = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(theme::SPACE_1_5));
+    let at_limit = shell.state.read(cx).snapshot.graph.exports.len() >= crate::service::MAX_EXPORTS;
+    let mut direction_choices = SegmentedControl::new("export-create-direction").disabled(pending);
     for (id, title, direction) in [
         (
             "export-create-playback",
@@ -232,94 +341,96 @@ fn creation_controls(shell: &StudioShell, cx: &Context<StudioShell>) -> impl Int
         ),
     ] {
         let this = cx.entity();
-        choices = choices.child(
-            button(id, title)
-                .choice(shell.devices.export_controls.direction == direction)
-                .disabled(pending)
-                .on_click(move |_, _, cx| {
+        direction_choices = direction_choices.item(
+            Segment::new(
+                title,
+                shell.devices.export_controls.direction == direction,
+                move |_, _, cx| {
                     this.update(cx, |shell, cx| {
-                        shell.devices.export_controls.direction = direction;
-                        cx.notify();
+                        if shell.devices.export_controls.direction != direction {
+                            shell.devices.export_controls.direction = direction;
+                            cx.notify();
+                        }
                     });
-                }),
+                },
+            )
+            .id(id),
         );
     }
-    let mut channels = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(theme::SPACE_1_5));
+    let mut channel_choices = SegmentedControl::new("export-create-channels").disabled(pending);
     for (id, title, channel_count) in [
         ("export-create-mono", t!("Mono"), 1),
         ("export-create-stereo", t!("Stereo"), 2),
     ] {
         let this = cx.entity();
-        channels = channels.child(
-            button(id, title)
-                .choice(shell.devices.export_controls.channels == channel_count)
-                .disabled(pending)
-                .on_click(move |_, _, cx| {
+        channel_choices = channel_choices.item(
+            Segment::new(
+                title,
+                shell.devices.export_controls.channels == channel_count,
+                move |_, _, cx| {
                     this.update(cx, |shell, cx| {
-                        shell.devices.export_controls.channels = channel_count;
-                        cx.notify();
+                        if shell.devices.export_controls.channels != channel_count {
+                            shell.devices.export_controls.channels = channel_count;
+                            cx.notify();
+                        }
                     });
-                }),
+                },
+            )
+            .id(id),
         );
     }
     let this = cx.entity();
     CardShell::stack()
         .id("export-create-panel")
         .gap(px(theme::SPACE_3))
-        .child(SectionTitle::group(t!("Create virtual device")))
-        .child(settings::row(&t!("Type"), choices))
-        .child(settings::row(&t!("Channels"), channels))
-        .child(label(t!(
-            "Endpoint name (1-63 UTF-16 units; no control characters)"
-        )))
-        .child(
-            crate::ui::widgets::text_input(&shell.devices.export_controls.name)
-                .id("export-create-name"),
-        )
         .child(
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
+                .justify_between()
+                .gap(px(theme::SPACE_2))
+                .child(SectionTitle::group(t!("Create virtual device")))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(theme::SPACE_2))
+                        .child(direction_choices)
+                        .child(channel_choices),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
                 .gap(px(theme::SPACE_2))
                 .child(
+                    div()
+                        .id("export-create-name-wrap")
+                        .flex_1()
+                        .min_w_0()
+                        .on_action(|_: &component::input::Enter, _, _| {})
+                        .tooltip(|window, cx| {
+                            component::tooltip::Tooltip::new(
+                                t!("Endpoint name (1-63 UTF-16 units; no control characters)")
+                                    .into_owned(),
+                            )
+                            .build(window, cx)
+                        })
+                        .child(
+                            crate::ui::widgets::text_input(&shell.devices.export_controls.name)
+                                .id("export-create-name"),
+                        ),
+                )
+                .child(
                     button("export-create", t!("Create"))
+                        .icon(ActionIcon::Plus)
                         .variant(ButtonVariant::Primary)
-                        .disabled(
-                            pending
-                                || shell.state.read(cx).snapshot.graph.exports.len()
-                                    >= crate::service::MAX_EXPORTS,
-                        )
+                        .disabled(pending || at_limit)
                         .on_click(move |_, _, cx| {
-                            this.update(cx, |shell, cx| {
-                                // Use GPUI's public UUID type; persist its ordered bytes, never a native token.
-                                let id = VirtualEndpointId::from_bytes(
-                                    *gpui_kit::accesskit::Uuid::new_v4().as_bytes(),
-                                );
-                                let name = shell.devices.export_controls.name.read(cx).value();
-                                let graph = &shell.state.read(cx).snapshot.graph;
-                                let result = create_export(
-                                    graph,
-                                    id,
-                                    shell.devices.export_controls.direction,
-                                    &name,
-                                    shell.devices.export_controls.channels,
-                                );
-                                match result {
-                                    Ok(mut exports) => {
-                                        let intent = exports.pop().expect("new device");
-                                        shell.state.update(cx, |state, _| {
-                                            state.dispatch(AppRequest::CreateVirtualDevice(intent));
-                                        });
-                                        cx.notify();
-                                    }
-                                    Err(error) => shell.dispatch_exports(Err(error), cx),
-                                }
-                            });
+                            this.update(cx, |shell, cx| shell.submit_create_export(cx));
                         }),
                 ),
         )
@@ -378,142 +489,337 @@ fn export_row(
 ) -> impl IntoElement {
     let state = shell.state.read(cx);
     let snapshot = &state.snapshot;
-    let graph = &snapshot.graph;
     let id = status.intent.endpoint_id;
-    let desired = graph.exports.iter().find(|export| export.endpoint_id == id);
-    let mut row = CardShell::stack()
-        .id(SharedString::from(format!("export-row-{id}")))
-        .gap(px(theme::SPACE_3))
-        .child(heading(status.intent.name.clone()).min_w_0().truncate())
-        .child(caption(format!(
-            "{} / {}",
-            t!(status.intent.direction.title()),
-            if status.intent.channels == 1 {
-                t!("Mono")
+    let desired = snapshot
+        .graph
+        .exports
+        .iter()
+        .find(|export| export.endpoint_id == id);
+    let selected = shell.devices.selected_export == Some(id);
+    let enabled = desired.is_some_and(|intent| intent.enabled);
+    let unavailable = status.resource == ExportResourceState::Unavailable;
+    let users = monitor::device_users(snapshot, &DeviceKey::Virtual(id));
+    let live = users
+        .iter()
+        .filter(|user| user.state != monitor::UserState::NotRunning)
+        .count();
+    let bound_idle = users.len() - live;
+    let status_message = device_status(status, desired);
+    let icon = if status.intent.direction == ExportDirection::Playback {
+        ActionIcon::Volume
+    } else {
+        ActionIcon::Mic
+    };
+    let icon_tint = if unavailable {
+        theme::status::DANGER
+    } else if !enabled {
+        theme::fg::MUTED
+    } else if matches!(
+        status.resource,
+        ExportResourceState::Absent | ExportResourceState::Creating | ExportResourceState::Removing
+    ) {
+        theme::state::PENDING
+    } else if live > 0 {
+        theme::status::SUCCESS
+    } else if status.intent.direction == ExportDirection::Playback {
+        theme::node::SOURCE
+    } else {
+        theme::node::SINK
+    };
+    let subtitle = if let Some(msg) = status_message {
+        div()
+            .min_w_0()
+            .truncate()
+            .text_role(theme::TextRole::Label)
+            .text_color(if unavailable {
+                theme::status::DANGER
             } else {
-                t!("Stereo")
+                theme::state::PENDING
+            })
+            .child(msg)
+    } else if live > 0 {
+        caption(t!("In use ×%{count}", count = live))
+            .min_w_0()
+            .truncate()
+    } else if bound_idle > 0 {
+        caption(t!("Bound ×%{count}", count = bound_idle))
+            .min_w_0()
+            .truncate()
+    } else {
+        caption(t!("Unbound")).min_w_0().truncate()
+    };
+    let channel_tag = if status.intent.channels == 1 {
+        t!("Mono")
+    } else {
+        t!("Stereo")
+    };
+    let this = cx.entity();
+    div()
+        .id(SharedString::from(format!("export-row-{id}")))
+        .relative()
+        .w_full()
+        .rounded(px(theme::RADIUS_MD))
+        .border_1()
+        .border_color(if selected {
+            theme::border::FOCUS
+        } else if unavailable && enabled {
+            theme::status::DANGER
+        } else {
+            theme::border::HAIRLINE
+        })
+        .bg(if selected {
+            theme::surface::RAISED
+        } else {
+            theme::surface::PANEL
+        })
+        .px(px(theme::SPACE_3))
+        .py(px(10.))
+        .cursor_pointer()
+        .hover(|style| style.bg(theme::surface::RAISED))
+        .on_click(move |_, _, cx| {
+            this.update(cx, |shell, cx| {
+                shell.devices.selected_export = Some(id);
+                shell.open_inspector();
+                cx.notify();
+            });
+        })
+        .when(selected, |card| {
+            card.child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(theme::SPACE_2))
+                    .bottom(px(theme::SPACE_2))
+                    .w(px(theme::ACCENT_BAR_W))
+                    .rounded(px(1.))
+                    .bg(theme::border::FOCUS),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(theme::SPACE_3))
+                .child(device_icon_tile(icon, icon_tint, selected))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(theme::SPACE_0_5))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(theme::SPACE_1_5))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_role(theme::TextRole::Body)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(if enabled {
+                                            theme::fg::PRIMARY
+                                        } else {
+                                            theme::fg::SECONDARY
+                                        })
+                                        .child(status.intent.name.clone()),
+                                )
+                                .child(RoutingTag::new(t!(status.intent.direction.title())))
+                                .child(RoutingTag::new(channel_tag)),
+                        )
+                        .child(subtitle),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(theme::SPACE_1_5))
+                        .child(if !enabled {
+                            badge(t!("Disabled"), theme::fg::MUTED)
+                        } else if unavailable {
+                            badge(t!("Unavailable"), theme::status::DANGER)
+                        } else if live > 0 {
+                            badge(t!("In use ×%{count}", count = live), theme::status::SUCCESS)
+                        } else if bound_idle > 0 {
+                            badge(
+                                t!("Bound ×%{count}", count = bound_idle),
+                                theme::fg::SECONDARY,
+                            )
+                        } else if status.resource == ExportResourceState::Present {
+                            badge(t!("Active"), theme::fg::SECONDARY)
+                        } else {
+                            badge(t!("Adding to Windows"), theme::state::PENDING)
+                        })
+                        .child(
+                            component::Icon::default()
+                                .path(ActionIcon::ChevronRight.path())
+                                .size(px(theme::ICON_SM))
+                                .text_color(if selected {
+                                    theme::border::FOCUS
+                                } else {
+                                    theme::fg::MUTED
+                                })
+                                .flex_none(),
+                        ),
+                ),
+        )
+        .gpui_test_observe()
+}
+
+/// The selected virtual device's detail inspector: identity, status notice,
+/// editable endpoint settings, read-only user list, and application volumes.
+pub(super) fn inspector(
+    shell: &StudioShell,
+    id: VirtualEndpointId,
+    cx: &Context<StudioShell>,
+) -> AnyElement {
+    let state = shell.state.read(cx);
+    let snapshot = &state.snapshot;
+    let Some(status) = snapshot
+        .exports
+        .iter()
+        .find(|item| item.intent.endpoint_id == id)
+    else {
+        return inspector_hint(
+            shell,
+            ActionIcon::Plug.path(),
+            t!("Create and configure virtual devices here. Bind them on Graph input/output nodes."),
+            cx,
+        );
+    };
+    let desired = snapshot
+        .graph
+        .exports
+        .iter()
+        .find(|export| export.endpoint_id == id);
+    let accent = if status.intent.direction == ExportDirection::Playback {
+        theme::node::SOURCE
+    } else {
+        theme::node::SINK
+    };
+    let identity = inspector_identity(
+        t!(status.intent.direction.title()),
+        accent,
+        heading(status.intent.name.clone()).truncate(),
+    );
+    let status_message = device_status(status, desired);
+    let can_retry =
+        desired.is_some_and(|d| d.enabled) && status.issue.is_some_and(ExportIssue::retryable);
+    let channel_summary = if status.intent.channels == 1 {
+        t!("Mono")
+    } else {
+        t!("Stereo")
+    };
+    let settings_section = || {
+        let mut body = inspector_section_body();
+        if let Some(desired) = desired {
+            let desired_channels = desired.channels;
+            let mut shape = SegmentedControl::new(format!("export-channels-{id}"))
+                .disabled(state.pending_request);
+            for (key, title, channels) in [("mono", t!("Mono"), 1), ("stereo", t!("Stereo"), 2)] {
+                let this = cx.entity();
+                shape = shape.item(
+                    Segment::new(title, desired_channels == channels, move |_, _, cx| {
+                        if desired_channels != channels {
+                            this.update(cx, |shell, cx| {
+                                shell.submit_export_edit(id, IntentEdit::Channels(channels), cx);
+                            });
+                        }
+                    })
+                    .id(SharedString::from(format!("export-{key}-{id}"))),
+                );
             }
-        )))
-        .when_some(device_status(status, desired), |row, message| {
-            row.child(label(message))
-        });
-    if let Some(desired) = desired {
-        row = row.child(hairline());
-        let mut shape = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(theme::SPACE_2))
-            .child(label(t!("Channels")));
-        for (key, title, channels) in [("mono", t!("Mono"), 1), ("stereo", t!("Stereo"), 2)] {
-            let this = cx.entity();
-            shape = shape.child(
-                button(SharedString::from(format!("export-{key}-{id}")), title)
-                    .choice(desired.channels == channels)
-                    .disabled(state.pending_request || desired.channels == channels)
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |shell, cx| {
-                            shell.submit_export_edit(id, IntentEdit::Channels(channels), cx);
-                        });
-                    }),
-            );
-        }
-        row = row.child(shape);
-        if let Some(draft) = shell.devices.export_controls.names.get(&id) {
-            let this = cx.entity();
-            row = row.child(label(t!("Endpoint name"))).child(
+            body = body.child(
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap(px(theme::SPACE_2))
+                    .child(label(t!("Channels")))
+                    .child(shape),
+            );
+            if let Some(draft) = shell.devices.export_controls.names.get(&id) {
+                let this = cx.entity();
+                body = body.child(label(t!("Endpoint name"))).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(theme::SPACE_2))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .on_action(|_: &component::input::Enter, _, _| {})
+                                .child(
+                                    crate::ui::widgets::text_input(&draft.input)
+                                        .id(SharedString::from(format!("export-name-{id}"))),
+                                ),
+                        )
+                        .child(
+                            button(
+                                SharedString::from(format!("export-rename-{id}")),
+                                t!("Rename"),
+                            )
+                            .disabled(
+                                state.pending_request
+                                    || draft.input.read(cx).value().as_ref() == desired.name,
+                            )
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |shell, cx| shell.submit_rename_export(id, cx));
+                            }),
+                        ),
+                );
+            }
+            let enabled = !desired.enabled;
+            let this = cx.entity();
+            let remove = cx.entity();
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(theme::SPACE_1_5))
+                    .pt(px(theme::SPACE_1))
                     .child(
-                        crate::ui::widgets::text_input(&draft.input)
-                            .id(SharedString::from(format!("export-name-{id}")))
-                            .flex_1()
-                            .min_w_0(),
+                        button(
+                            SharedString::from(format!("export-toggle-{id}")),
+                            if desired.enabled {
+                                t!("Disable")
+                            } else {
+                                t!("Enable")
+                            },
+                        )
+                        .disabled(state.pending_request)
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |shell, cx| {
+                                shell.submit_export_edit(id, IntentEdit::Enabled(enabled), cx)
+                            });
+                        }),
                     )
                     .child(
                         button(
-                            SharedString::from(format!("export-rename-{id}")),
-                            t!("Rename"),
+                            SharedString::from(format!("export-remove-{id}")),
+                            t!("Remove"),
                         )
-                        .disabled(
-                            state.pending_request
-                                || draft.input.read(cx).value().as_ref() == desired.name,
-                        )
+                        .variant(ButtonVariant::Danger)
+                        .icon(ActionIcon::Trash)
+                        .disabled(state.pending_request)
                         .on_click(move |_, _, cx| {
-                            this.update(cx, |shell, cx| {
-                                if let Some(draft) = shell.devices.export_controls.names.get(&id) {
-                                    let name = draft.input.read(cx).value().to_string();
-                                    shell.submit_export_edit(id, IntentEdit::Rename(name), cx);
-                                }
+                            remove.update(cx, |shell, cx| {
+                                shell.submit_export_edit(id, IntentEdit::Remove, cx)
                             });
                         }),
                     ),
             );
         }
-        let enabled = !desired.enabled;
-        let this = cx.entity();
-        let remove = cx.entity();
-        row = row.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(theme::SPACE_1_5))
-                .child(
-                    button(
-                        SharedString::from(format!("export-toggle-{id}")),
-                        if desired.enabled {
-                            t!("Disable")
-                        } else {
-                            t!("Enable")
-                        },
-                    )
-                    .disabled(state.pending_request)
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |shell, cx| {
-                            shell.submit_export_edit(id, IntentEdit::Enabled(enabled), cx)
-                        });
-                    }),
-                )
-                .child(
-                    button(
-                        SharedString::from(format!("export-remove-{id}")),
-                        t!("Remove"),
-                    )
-                    .disabled(state.pending_request)
-                    .on_click(move |_, _, cx| {
-                        remove.update(cx, |shell, cx| {
-                            shell.submit_export_edit(id, IntentEdit::Remove, cx)
-                        });
-                    }),
-                ),
-        );
-        if desired.enabled && status.issue.is_some_and(ExportIssue::retryable) {
-            let owner = cx.entity();
-            row = row.child(
-                button(
-                    SharedString::from(format!("export-retry-{id}")),
-                    t!("Retry"),
-                )
-                .disabled(state.pending_request)
-                .on_click(move |_, _, cx| {
-                    owner.update(cx, |shell, cx| {
-                        shell.state.update(cx, |state, _| {
-                            state.dispatch(AppRequest::RetryVirtualDevice(id))
-                        });
-                        cx.notify();
-                    });
-                }),
-            );
-        }
-        row = row.child(hairline());
+        body
+    };
+    let users_section = || {
         let users = monitor::device_users(snapshot, &DeviceKey::Virtual(id));
-        let mut block = div()
-            .flex()
-            .flex_col()
-            .gap(px(theme::SPACE_2))
-            .child(SectionTitle::group(t!("Users")));
+        let mut block = inspector_section_body();
         if users.is_empty() {
             block = block.child(
                 div()
@@ -538,17 +844,72 @@ fn export_row(
                 block = block.child(user_row);
             }
         }
-        row = row.child(block);
-        if desired.enabled
+        if let Some(desired) = desired
+            && desired.enabled
             && desired.direction == ExportDirection::Playback
             && status.resource == ExportResourceState::Present
         {
-            row = row
+            block = block
                 .child(hairline())
                 .child(super::super::graph::vad_sessions::device_panel(
                     id, snapshot, cx,
                 ));
         }
-    }
-    row
+        block
+    };
+    panel_host(
+        panel("export-inspector", &shell.inspector.read(cx).scroll)
+            .child(identity)
+            .when_some(status_message, |panel, message| {
+                let tone = if status.resource == ExportResourceState::Unavailable {
+                    NoticeBlock::danger()
+                } else {
+                    NoticeBlock::warning()
+                };
+                let mut notice = tone.body(message);
+                if can_retry {
+                    let owner = cx.entity();
+                    notice = notice.child(
+                        div().pt(px(theme::SPACE_1)).child(
+                            button(
+                                SharedString::from(format!("export-retry-{id}")),
+                                t!("Retry"),
+                            )
+                            .disabled(state.pending_request)
+                            .on_click(move |_, _, cx| {
+                                owner.update(cx, |shell, cx| {
+                                    shell.state.update(cx, |state, _| {
+                                        state.dispatch(AppRequest::RetryVirtualDevice(id))
+                                    });
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                    );
+                }
+                panel.child(notice)
+            })
+            .child(
+                inspector_sections()
+                    .child(inspector_section(
+                        shell,
+                        cx,
+                        InspectorSection::RequestedSettings,
+                        t!("Requested settings"),
+                        Some(channel_summary.into_owned().into()),
+                        settings_section,
+                    ))
+                    .child(inspector_section(
+                        shell,
+                        cx,
+                        InspectorSection::DeviceUsers,
+                        t!("Users"),
+                        None,
+                        users_section,
+                    ))
+                    .child(hairline()),
+            )
+            .gpui_test_observe(),
+    )
+    .into_any_element()
 }

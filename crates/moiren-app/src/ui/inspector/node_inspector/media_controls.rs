@@ -13,8 +13,10 @@ use crate::service::{MediaAction, MediaEdit, MediaPhase, PlayMode};
 use crate::ui::pages::graph::graph_canvas_view::media_mode_icon;
 use crate::ui::pages::graph::media::card::prompt_import;
 use crate::ui::presentation::{media_duration_text, media_mode_label, media_phase_text};
+use crate::ui::widgets::actions::ControlSize;
 use crate::ui::widgets::layout::NoticeBlock;
 use moiren_engine::media::MediaSettings;
+use moiren_ui_kit::widgets::segmented::{Segment, SegmentedControl};
 
 /// How many missing-file titles the section lists before collapsing the
 /// rest into one count.
@@ -125,32 +127,9 @@ fn playlist_name_exceeds_row(name: &str, icon_buttons: usize, cx: &App) -> bool 
     )
 }
 
-/// One media section: a hairline rule over its caption, then the section's
-/// rows SPACE_1_5 apart. The rule keeps SPACE_3 of air above it — the
-/// column's own SPACE_2 gap plus this top padding. Mirrors the recorder's
-/// group builder, kept local so that file stays untouched.
+/// One media section: delegates to the shared [`inspector_group`].
 fn media_group(id: &'static str, title: &str) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .pt(px(theme::SPACE_1))
-        .gap(px(theme::SPACE_1_5))
-        .child(
-            div()
-                .w_full()
-                .h(px(theme::HAIRLINE_W))
-                .bg(theme::border::HAIRLINE),
-        )
-        .child(
-            div()
-                .id(id)
-                .gpui_test_observe()
-                // The group title reads as `LabelStrong` (audit 03 §3.3:
-                // 9 px → 12 / 16 / 700) in the faint color it keeps.
-                .text_role(theme::TextRole::LabelStrong)
-                .text_color(theme::fg::MUTED)
-                .child(title.to_owned()),
-        )
+    inspector_group(id, title)
 }
 
 /// A labeled mono clock row, the recorder's shape with the media clock
@@ -339,40 +318,34 @@ pub(super) fn section(
         ));
     root = root.child(playback.child(row).child(clocks));
 
-    // --- Play mode: one segmented selector; the active mode carries the
-    // primary skin and every option leads with its mode's icon — the card's
-    // mode button wears the same four. The labels still wrap two to a line
-    // rather than clipping: the 280px column cannot take all four at once.
-    let mut mode_row = div()
-        .id("media-mode")
-        .gpui_test_observe()
-        .flex()
-        .flex_wrap()
-        .gap(px(theme::SPACE_1));
+    // --- Play mode: one 2×2 connected segmented control; the active mode
+    // carries the primary skin and every option leads with its mode's icon —
+    // the card's mode button wears the same four. Two equal columns keep all
+    // four readable inside the 280px inspector column without clipping.
+    let mut mode_row = SegmentedControl::new("media-mode").columns(2);
     for mode in [
         PlayMode::Sequential,
         PlayMode::SingleLoop,
         PlayMode::ListLoop,
         PlayMode::Shuffle,
     ] {
-        mode_row = mode_row.child(
-            div().flex_1().child(
-                button(
-                    SharedString::from(format!("media-mode-{}", mode_slug(mode))),
-                    media_mode_label(mode),
-                )
-                .variant(ButtonVariant::Ghost)
-                .choice(media.mode == mode)
-                .icon(media_mode_icon(mode))
-                .full_width()
-                .on_click(edit(
+        mode_row = mode_row.item(
+            Segment::new(
+                media_mode_label(mode),
+                media.mode == mode,
+                edit(
                     cx.entity(),
                     GraphEdit::EditMedia {
                         node: id,
                         edit: MediaEdit::SetMode(mode),
                     },
-                )),
-            ),
+                ),
+            )
+            .id(SharedString::from(format!(
+                "media-mode-{}",
+                mode_slug(mode)
+            )))
+            .icon(media_mode_icon(mode)),
         );
     }
     root = root.child(media_group("media-group-mode", t!("Play mode").as_ref()).child(mode_row));
@@ -403,9 +376,9 @@ pub(super) fn section(
                             SharedString::from(format!("media-playlist-{index}")),
                             list.name.clone(),
                         )
-                        .variant(ButtonVariant::Ghost)
-                        .choice(media.active == index)
+                        .quiet_choice(media.active == index)
                         .full_width()
+                        .justify_start()
                         .when_some(name_overflow, |button, name| button.tooltip(name))
                         .on_click(edit(
                             cx.entity(),
@@ -727,36 +700,30 @@ pub(super) fn buffer_row(
             &t!("Current"),
             t!("%{ms} ms", ms = buffer_ms(settings.buffer_frames, rate)).into_owned(),
         ));
-    let mut row = div()
-        .id("media-buffer")
-        .gpui_test_observe()
-        .flex()
-        .flex_wrap()
-        .gap(px(theme::SPACE_1));
+    let mut row = SegmentedControl::new("media-buffer")
+        .size(ControlSize::Xs)
+        .wrap(true);
     for millis in BUFFER_PRESETS_MS {
         let frames = buffer_preset_frames(millis, rate);
-        row = row.child(
-            div().flex_1().child(
-                button(
-                    SharedString::from(format!("media-buffer-{millis}")),
-                    buffer_preset_label(millis),
-                )
-                // A preset is lit only while the stored frame count is exactly
-                // this preset's frame count; an off-grid stored value leaves
-                // every preset unlit rather than mislabeling one as active.
-                .variant(ButtonVariant::Ghost)
-                .choice(frames == settings.buffer_frames)
-                .full_width()
-                .on_click(edit(
-                    cx.entity(),
-                    GraphEdit::SetBuiltin {
-                        node: id,
-                        state: crate::service::BuiltinState::MediaPlaylist(MediaSettings {
-                            buffer_frames: frames,
-                        }),
-                    },
-                )),
-            ),
+        let selected = frames == settings.buffer_frames;
+        let this = cx.entity();
+        row = row.item(
+            Segment::new(buffer_preset_label(millis), selected, move |_, _, cx| {
+                if !selected {
+                    this.update(cx, |shell, cx| {
+                        shell.state.update(cx, |state, _| {
+                            state.dispatch(AppRequest::EditGraph(GraphEdit::SetBuiltin {
+                                node: id,
+                                state: crate::service::BuiltinState::MediaPlaylist(MediaSettings {
+                                    buffer_frames: frames,
+                                }),
+                            }));
+                        });
+                        cx.notify();
+                    });
+                }
+            })
+            .id(SharedString::from(format!("media-buffer-{millis}"))),
         );
     }
     view.child(buffer.child(row))

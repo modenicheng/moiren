@@ -846,6 +846,7 @@ pub(super) async fn device_tab_shot(
     shell.update(cx, |s, cx| {
         s.devices.device_tab = tab;
         s.devices.selected_device = None;
+        s.devices.selected_export = None;
         cx.notify();
     });
     settle(window, shell, None, failed, cx).await;

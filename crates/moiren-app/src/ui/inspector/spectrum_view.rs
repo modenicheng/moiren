@@ -12,6 +12,7 @@ use crate::ui::state::UiState;
 use crate::ui::widgets::actions::ControlSize;
 use crate::ui::widgets::fader::LabelShapes;
 use crate::ui::widgets::plot::{self, Plot};
+use crate::ui::widgets::segmented::{Segment, SegmentedControl};
 use gpui_kit::{
     AnyElement, App, Bounds, CursorStyle, Pixels, Point, TextAlign, Window, canvas, fill, point,
     px, size,
@@ -160,39 +161,35 @@ pub(super) fn spectrum_section(
             .gap(px(theme::SPACE_1))
             .child(meta)
             .child(super::spectrum_controls::peak_hold_button(shell, cx));
-        let fft_buttons = div().flex().flex_wrap().gap(px(theme::SPACE_1)).children(
-            SpectrumSettings::SELECTABLE_FFT_SIZES
-                .into_iter()
-                .filter_map(|size| {
-                    let choice = SpectrumSettings::for_fft_size(size)?;
-                    let selected = settings.fft_size == size;
-                    let this = this.clone();
-                    Some(
-                        controls::button(format!("spectrum-size-{size}"), size.to_string())
-                            .size(ControlSize::Xs)
-                            .choice(selected)
-                            .on_click(move |_, _, cx| {
-                                if selected {
-                                    return;
-                                }
-                                this.update(cx, |shell, cx| {
-                                    shell.state.update(cx, |state, _| {
-                                        state.dispatch(AppRequest::EditGraph(
-                                            crate::service::GraphEdit::SetBuiltin {
-                                                node,
-                                                state:
-                                                    crate::service::BuiltinState::SpectrumAnalyzer(
-                                                        choice,
-                                                    ),
-                                            },
-                                        ));
-                                    });
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                }),
-        );
+        let mut fft_buttons = SegmentedControl::new("spectrum-fft-size")
+            .size(ControlSize::Xs)
+            .wrap(true);
+        for size in SpectrumSettings::SELECTABLE_FFT_SIZES {
+            let Some(choice) = SpectrumSettings::for_fft_size(size) else {
+                continue;
+            };
+            let selected = settings.fft_size == size;
+            let this = this.clone();
+            fft_buttons = fft_buttons.item(
+                Segment::new(size.to_string(), selected, move |_, _, cx| {
+                    if selected {
+                        return;
+                    }
+                    this.update(cx, |shell, cx| {
+                        shell.state.update(cx, |state, _| {
+                            state.dispatch(AppRequest::EditGraph(
+                                crate::service::GraphEdit::SetBuiltin {
+                                    node,
+                                    state: crate::service::BuiltinState::SpectrumAnalyzer(choice),
+                                },
+                            ));
+                        });
+                        cx.notify();
+                    });
+                })
+                .id(format!("spectrum-size-{size}")),
+            );
+        }
         section = section.child(footer).child(fft_buttons);
     } else {
         section = section.child(super::spectrum_controls::peak_hold_button(shell, cx));

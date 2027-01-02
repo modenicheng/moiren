@@ -4,7 +4,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use moiren_i18n::t;
 
-use super::scroll_step::{ScrollGesture, scroll_gesture};
+use super::scroll_step::scroll_gesture;
 use crate::ui::{editors::SliderSlot, observe::TestObserve, theme};
 
 const SWEEP: f32 = 180.;
@@ -62,17 +62,22 @@ pub(crate) fn rotary(id: String, slot: &SliderSlot, neutral: f32, cx: &App) -> i
         .flex_none()
         .rounded_full()
         .cursor(CursorStyle::ResizeUpDown)
+        .capture_any_mouse_down({
+            let origin = origin.clone();
+            let behavior = behavior.clone();
+            move |event: &MouseDownEvent, window, cx| {
+                if event.button == MouseButton::Left && event.click_count >= 2 {
+                    cx.stop_propagation();
+                    origin.set(None);
+                    (behavior.commit)(behavior.reset, window, cx);
+                }
+            }
+        })
         .on_mouse_down(MouseButton::Left, {
             let origin = origin.clone();
             let state = state.clone();
-            let behavior = behavior.clone();
-            move |event, window, cx| {
-                if event.click_count >= 2 {
-                    origin.set(None);
-                    (behavior.commit)(behavior.reset, window, cx);
-                } else {
-                    origin.set(Some((event.position.y, state.read(cx).value().end())));
-                }
+            move |event, _, cx| {
+                origin.set(Some((event.position.y, state.read(cx).value().end())));
             }
         })
         .on_drag(RotaryDrag(identity), move |_, _, _, cx| {
@@ -114,14 +119,7 @@ pub(crate) fn rotary(id: String, slot: &SliderSlot, neutral: f32, cx: &App) -> i
                     return;
                 };
                 cx.stop_propagation();
-                let current = state.read(cx).value().end();
-                let value = match gesture {
-                    ScrollGesture::Notch(n) => (behavior.step)(current, n),
-                    ScrollGesture::Pan(delta) => (current + delta).clamp(0., 1.),
-                };
-                if value != current {
-                    (behavior.commit)(value, window, cx);
-                }
+                behavior.scroll(&state, gesture, window, cx);
             }
         })
         .tooltip(|window, cx| {

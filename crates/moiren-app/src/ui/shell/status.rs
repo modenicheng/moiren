@@ -157,7 +157,6 @@ pub(crate) fn sync(shell: &mut StudioShell, window: &Window) {
     let hovered = window.is_window_hovered();
     if shell.chrome.status_window_hovered && !hovered {
         shell.status_disarm();
-        shell.status_stop_perf_sampling();
         shell.chrome.status_popup = None;
         shell.chrome.status_hover_item = None;
         shell.chrome.status_hover_panel = false;
@@ -243,7 +242,6 @@ impl StudioShell {
     pub(crate) fn status_close(&mut self, cx: &mut Context<Self>) {
         self.chrome.status_popup = None;
         self.chrome.status_hover_panel = false;
-        self.status_stop_perf_sampling();
         cx.notify();
     }
 
@@ -251,9 +249,7 @@ impl StudioShell {
         self.chrome.status_popup = Some(item);
         self.chrome.status_hover_panel = false;
         if item == StatusItem::Perf {
-            self.status_start_perf_sampling(cx);
-        } else {
-            self.status_stop_perf_sampling();
+            self.ensure_perf_sampling(cx);
         }
         cx.notify();
     }
@@ -280,12 +276,11 @@ impl StudioShell {
         self.chrome.status_timer = None;
     }
 
-    /// Samples the per-thread table off the UI thread once a second while
-    /// the performance panel is open. The first sample lands immediately so
-    /// the rows appear at once, with no CPU shares until a second sample
-    /// provides the delta. Never a per-frame poll: the task owns the 1 Hz
-    /// cadence and dies with the panel (#38/#40).
-    fn status_start_perf_sampling(&mut self, cx: &mut Context<Self>) {
+    /// Starts the continuous 1 Hz per-thread and DSP sampler off the UI thread.
+    /// Keeps recording while the panel is closed so opening it always shows
+    /// the last 60 s of history; only notifies the UI while the panel is open
+    /// to preserve idle-frame discipline (#38/#40).
+    pub(crate) fn ensure_perf_sampling(&mut self, cx: &mut Context<Self>) {
         if self.chrome.perf_task.is_some() {
             return;
         }
@@ -298,13 +293,12 @@ impl StudioShell {
                     .background_executor()
                     .spawn(async move { crate::system::sample_threads() })
                     .await;
-                let open = this
+                let alive = this
                     .update(cx, |shell, cx| {
-                        if shell.chrome.status_popup != Some(StatusItem::Perf) {
-                            return false;
-                        }
                         let now = Instant::now();
-                        let rt = shell.state.read(cx).runtime.rt_counters();
+                        let state = shell.state.read(cx);
+                        let rt = state.runtime.rt_counters();
+                        let dsp_avg = state.runtime.dsp().map(|load| load.average);
                         let probes = crate::ui::monitoring::perf::ProbeRead {
                             service_wakes: crate::service::service_wakes(),
                             service_round_us: crate::service::service_round_us(),
@@ -319,21 +313,18 @@ impl StudioShell {
                             now,
                             cores,
                         );
-                        cx.notify();
-                        true
+                        shell.chrome.perf.record_dsp(dsp_avg);
+                        if shell.chrome.status_popup == Some(StatusItem::Perf) {
+                            cx.notify();
+                        }
                     })
-                    .unwrap_or(false);
-                if !open {
+                    .is_ok();
+                if !alive {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         }));
-    }
-
-    fn status_stop_perf_sampling(&mut self) {
-        self.chrome.perf_task = None;
-        self.chrome.perf.forget_threads();
     }
 }
 
@@ -430,7 +421,7 @@ pub(super) fn phase_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyE
     };
     let label = div()
         .whitespace_nowrap()
-        .when(fill.is_some(), |el| el.font_weight(FontWeight::SEMIBOLD))
+        .when(fill.is_some(), |el| el.font_weight(FontWeight::BOLD))
         .child(presentation::phase_text(snapshot))
         .into_any_element();
     anchor(

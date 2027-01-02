@@ -7,8 +7,9 @@ use crate::ui::monitoring::SPECTRUM_FLOOR_DB;
 use crate::ui::state::UiState;
 use crate::ui::widgets::actions::ControlSize;
 use crate::ui::widgets::fader::LabelShapes;
+use crate::ui::widgets::layout::PopoverSurface;
 use crate::ui::widgets::plot::{self, Domain, Plot, XAxis};
-use crate::ui::widgets::segmented::SegmentedControl;
+use crate::ui::widgets::segmented::{Segment, SegmentedControl};
 use crate::ui::{ButtonVariant, theme};
 use gpui_kit::{
     AnyElement, App, Bounds, CursorStyle, MouseButton, Pixels, Point, TextAlign, Window, canvas,
@@ -270,23 +271,17 @@ pub(super) fn eq_section(
         )
         .child(expand_toggle(&this, node, expanded));
 
-    let mut selector = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(theme::SPACE_1));
+    let mut band_group = SegmentedControl::new("eq-bands")
+        .size(ControlSize::Xs)
+        .wrap(true);
     for band in &settings.bands {
         let id = band.id;
         let this = this.clone();
-        selector = selector.child(
-            compact(("eq-band", usize::from(id)), (id + 1).to_string())
-                .choice(selected.is_some_and(|band| band.id == id))
-                .tooltip(format!(
-                    "{} · {:.1} Hz",
-                    shape_label(band.shape),
-                    band.frequency_hz
-                ))
-                .on_click(move |_, _, cx| {
+        band_group = band_group.item(
+            Segment::new(
+                (id + 1).to_string(),
+                selected.is_some_and(|band| band.id == id),
+                move |_, _, cx| {
                     this.update(cx, |shell, cx| {
                         shell.inspector.update(cx, |inspector, _| {
                             inspector.dials.eq_selection = Some((node, id));
@@ -294,19 +289,31 @@ pub(super) fn eq_section(
                         });
                         cx.notify();
                     })
-                }),
+                },
+            )
+            .id(("eq-band", usize::from(id)))
+            .tooltip(format!(
+                "{} · {:.1} Hz",
+                shape_label(band.shape),
+                band.frequency_hz
+            )),
         );
     }
-    selector = selector.child(
-        compact("eq-add-band", t!("Add band"))
-            .icon(ActionIcon::Plus)
-            .icon_only()
-            .disabled(settings.bands.len() >= Eq::MAX_BANDS)
-            .on_click({
-                let this = this.clone();
-                move |_, _, cx| this.update(cx, |shell, cx| add_band(shell, node, None, cx))
-            }),
-    );
+    let selector = div()
+        .flex()
+        .items_start()
+        .gap(px(theme::SPACE_1))
+        .child(div().flex_1().min_w_0().child(band_group))
+        .child(
+            compact("eq-add-band", t!("Add band"))
+                .icon(ActionIcon::Plus)
+                .icon_only()
+                .disabled(settings.bands.len() >= Eq::MAX_BANDS)
+                .on_click({
+                    let this = this.clone();
+                    move |_, _, cx| this.update(cx, |shell, cx| add_band(shell, node, None, cx))
+                }),
+        );
 
     let mut view = div()
         .flex()
@@ -394,42 +401,48 @@ pub(super) fn eq_section(
                 ),
         );
         if menu_open {
-            view = view.child(div().flex().flex_wrap().gap(px(theme::SPACE_1)).children(
-                SHAPES.into_iter().enumerate().map(|(index, shape)| {
-                    let this = this.clone();
-                    compact(("eq-shape-choice", index), shape_label(shape))
-                        .variant(ButtonVariant::Ghost)
-                        .choice(shape == band.shape)
-                        .on_click(move |_, _, cx| {
-                            this.update(cx, |shell, cx| {
-                                shell.inspector.update(cx, |inspector, _| {
-                                    inspector.dials.eq_shape_menu = None
-                                });
-                                if shape != band.shape {
-                                    edit_band(shell, node, EqBandEdit::SetShape(id, shape), cx);
-                                }
-                                cx.notify();
-                            })
+            let mut menu = PopoverSurface::menu("eq-shape-menu").w_full();
+            for (index, shape) in SHAPES.into_iter().enumerate() {
+                let this = this.clone();
+                menu = menu.child(
+                    ActionButton::menu_item(
+                        ("eq-shape-choice", index),
+                        shape_label(shape),
+                        Some(shape == band.shape),
+                    )
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |shell, cx| {
+                            shell
+                                .inspector
+                                .update(cx, |inspector, _| inspector.dials.eq_shape_menu = None);
+                            if shape != band.shape {
+                                edit_band(shell, node, EqBandEdit::SetShape(id, shape), cx);
+                            }
+                            cx.notify();
                         })
-                }),
-            ));
+                    }),
+                );
+            }
+            view = view.child(menu);
         }
         if matches!(band.shape, EqShape::LowCut | EqShape::HighCut) {
-            view = view.child(div().flex().flex_wrap().gap(px(theme::SPACE_1)).children(
-                SLOPES.into_iter().enumerate().map(|(index, (slope, _))| {
-                    let this = this.clone();
-                    compact(("eq-slope", index), slope_label(slope))
-                        .variant(ButtonVariant::Ghost)
-                        .choice(slope == band.slope)
-                        .on_click(move |_, _, cx| {
-                            this.update(cx, |shell, cx| {
-                                if slope != band.slope {
-                                    edit_band(shell, node, EqBandEdit::SetSlope(id, slope), cx);
-                                }
-                            })
+            let mut slopes = SegmentedControl::new("eq-slopes")
+                .size(ControlSize::Xs)
+                .wrap(true);
+            for (index, (slope, _)) in SLOPES.into_iter().enumerate() {
+                let this = this.clone();
+                slopes = slopes.item(
+                    Segment::new(slope_label(slope), slope == band.slope, move |_, _, cx| {
+                        this.update(cx, |shell, cx| {
+                            if slope != band.slope {
+                                edit_band(shell, node, EqBandEdit::SetSlope(id, slope), cx);
+                            }
                         })
-                }),
-            ));
+                    })
+                    .id(("eq-slope", index)),
+                );
+            }
+            view = view.child(slopes);
         }
         use BuiltinParameter::*;
         let mut dials = vec![Dial::Builtin(node, EqFrequency(id))];

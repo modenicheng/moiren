@@ -1,7 +1,10 @@
 use super::*;
 use crate::service::{AppSnapshot, ExportIssue, ExportResourceState};
+use crate::ui::widgets::layout::NoticeBlock;
 use crate::ui::{shell::controls::label, theme};
 use moiren_core::graph::NodeId;
+#[cfg(windows)]
+use moiren_ui_kit::widgets::fader::linear_slider;
 
 /// One whole percent: the resolution of the Windows session volume readout,
 /// the inspector's absolute slider, and one wheel notch on an application
@@ -70,7 +73,8 @@ pub(in crate::ui::pages) fn device_panel(
         .gap(px(theme::SPACE_1))
         .child(
             div()
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_role(theme::TextRole::LabelStrong)
+                .text_color(theme::fg::PRIMARY)
                 .child(t!("Application volumes")),
         );
     let readiness = match status.map(|status| status.resource) {
@@ -111,10 +115,12 @@ pub(in crate::ui::pages) fn device_panel(
             return panel.child(label(t!("Reading application volumes")));
         };
         let panel = panel.when(sessions.error.is_some(), |panel| {
-            panel.child(label(t!("Could not read all audio sessions")))
+            panel.child(NoticeBlock::danger().body(t!("Could not read all audio sessions")))
         });
         let panel = panel.when(sessions.write_error.is_some(), |panel| {
-            panel.child(label(t!("Could not change all requested session volumes")))
+            panel.child(
+                NoticeBlock::danger().body(t!("Could not change all requested session volumes")),
+            )
         });
         if sessions.rows.is_empty() && sessions.error.is_none() {
             return panel.child(label(t!(
@@ -163,10 +169,12 @@ pub(in crate::ui::pages) fn device_panel(
                             readout
                         })),
                 )
-                .child(volume_slider(
-                    format!("{device}-{}", row.key),
+                .child(linear_slider(
+                    format!("vad-volume-{device}-{}", row.key),
                     row.volume.filter(|_| !row.mixed),
                     can_write,
+                    VOLUME_STEP,
+                    Some(1.0),
                     set,
                 ))
         }))
@@ -206,82 +214,4 @@ pub(in crate::ui) fn export_issue(issue: ExportIssue) -> std::borrow::Cow<'stati
             t!("Could not add this device to Windows. Retry on the Devices page.")
         }
     }
-}
-
-#[cfg(windows)]
-#[derive(Clone)]
-struct VolumeDrag(SharedString);
-
-#[cfg(windows)]
-impl Render for VolumeDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
-}
-
-#[cfg(windows)]
-fn volume_slider(
-    key: String,
-    value: Option<f32>,
-    enabled: bool,
-    set: impl Fn(f32, &mut App) + 'static,
-) -> impl IntoElement {
-    use std::cell::Cell;
-    let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
-    let key: SharedString = key.into();
-    let set_at = Rc::new(move |x: Pixels, bounds: Bounds<Pixels>, cx: &mut App| {
-        if bounds.size.width > px(0.) {
-            let fraction = f32::from(x - bounds.left()) / f32::from(bounds.size.width);
-            set((fraction * 100.).round().clamp(0., 100.) / 100., cx);
-        }
-    });
-    div()
-        .id(format!("vad-volume-{key}"))
-        .relative()
-        .h(px(theme::SPACE_4))
-        .w_full()
-        .flex()
-        .items_center()
-        .child(
-            div()
-                .h(px(theme::SPACE_1))
-                .w_full()
-                .overflow_hidden()
-                .rounded_full()
-                .bg(theme::border::STRONG)
-                .when_some(value, |track, value| {
-                    track.child(div().h_full().w(relative(value)).bg(theme::fg::SECONDARY))
-                }),
-        )
-        .child(
-            canvas(
-                {
-                    let bounds = bounds.clone();
-                    move |rect, _, _| bounds.set(rect)
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
-        .when(enabled, |slider| {
-            slider
-                .cursor(CursorStyle::PointingHand)
-                .on_mouse_down(MouseButton::Left, {
-                    let set_at = set_at.clone();
-                    move |event, _, cx| {
-                        set_at(event.position.x, bounds.get(), cx);
-                        cx.stop_propagation();
-                    }
-                })
-                .on_drag(VolumeDrag(key.clone()), |drag, _, _, cx| {
-                    cx.new(|_| drag.clone())
-                })
-                .on_drag_move(move |event: &DragMoveEvent<VolumeDrag>, _, cx| {
-                    if event.drag(cx).0 == key {
-                        set_at(event.event.position.x, event.bounds, cx);
-                        cx.stop_propagation();
-                    }
-                })
-        })
 }
