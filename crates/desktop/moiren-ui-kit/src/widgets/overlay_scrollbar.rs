@@ -18,14 +18,18 @@
 //! [`scroll_region`] is the converged form of that arrangement (design 21
 //! §3.2): one call assembles the `relative` wrapper, the caller's scroll
 //! container and the pinned sibling bar, so mount sites cannot hand-copy the
-//! child order wrong.
+//! child order wrong. It also wraps the container in a [`SmoothScroll`] so
+//! discrete mouse-wheel steps animate; [`scroll_region_unsmoothed`] keeps the
+//! native immediate wheel path for surfaces that need it.
 
 use gpui_kit::InteractiveElement;
 use gpui_kit::base::{Scrollbar, ScrollbarAxis, ScrollbarHandle, ScrollbarMode, ScrollbarStyles};
 use gpui_kit::*;
+use std::sync::Arc;
 
 use crate::observe::TestObserve;
 use crate::theme;
+use crate::widgets::smooth_scroll::SmoothScroll;
 
 /// Hit strip across the content edge. Narrower than the library default
 /// (16px) so the bar reads as Firefox's thin overlay, still wide enough to
@@ -150,15 +154,40 @@ pub fn vertical_scrollbar_track(viewport: Bounds<Pixels>, scale: f32) -> Bounds<
 /// at the call site; chain the wrapper's outer sizing (`.flex_1()`,
 /// `.min_h_0()`, fixed widths, …) on the returned div. `id` names the bar's
 /// element — keep it byte-stable: caches and tests address the bar by it.
+/// The returned wrapper smooths discrete wheel steps; use
+/// [`scroll_region_unsmoothed`] to keep the native immediate scroll.
 pub fn scroll_region(
     id: impl Into<ElementId>,
     handle: &ScrollHandle,
     axis: ScrollbarAxis,
     container: impl IntoElement,
 ) -> Div {
+    assemble_scroll_region(id.into(), handle, axis, container, true)
+}
+
+/// [`scroll_region`] without wheel smoothing: discrete wheel events jump the
+/// container immediately, exactly like a bare `overflow_*_scroll()` container.
+/// Use it for surfaces that must preserve the platform's raw wheel feel.
+pub fn scroll_region_unsmoothed(
+    id: impl Into<ElementId>,
+    handle: &ScrollHandle,
+    axis: ScrollbarAxis,
+    container: impl IntoElement,
+) -> Div {
+    assemble_scroll_region(id.into(), handle, axis, container, false)
+}
+
+fn assemble_scroll_region(
+    id: ElementId,
+    handle: &ScrollHandle,
+    axis: ScrollbarAxis,
+    container: impl IntoElement,
+    smooth: bool,
+) -> Div {
+    let smooth_id = ElementId::NamedChild(Arc::new(id.clone()), "smooth-scroll".into());
     div()
         .relative()
-        .child(container)
+        .child(SmoothScroll::new(smooth_id, handle, container).enabled(smooth))
         .child(overlay_scrollbar(handle, id, axis))
 }
 
@@ -184,7 +213,7 @@ pub fn clamped_offset(handle: &ScrollHandle, content: Size<Pixels>) -> Point<Pix
 
 #[cfg(all(test, feature = "gpui-test"))]
 mod tests {
-    use super::scroll_region;
+    use super::{scroll_region, scroll_region_unsmoothed};
     use gpui_kit::InteractiveElement;
     use gpui_kit::StatefulInteractiveElement;
     use gpui_kit::base::ScrollbarAxis;
@@ -193,6 +222,7 @@ mod tests {
         Context, IntoElement, ParentElement, Render, ScrollDelta, ScrollHandle, SharedString,
         Styled, Window, div, point, px,
     };
+    use std::time::Duration;
 
     use crate::observe::TestObserve;
 
@@ -310,5 +340,75 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(window.find("spike-row-0").bounds(), first);
         });
+    }
+
+    struct UnsmoothedSpikeView {
+        handle: ScrollHandle,
+    }
+
+    impl Render for UnsmoothedSpikeView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().p(px(10.)).child(
+                scroll_region_unsmoothed(
+                    "scrollbar-unsmoothed-area",
+                    &self.handle,
+                    ScrollbarAxis::Vertical,
+                    div()
+                        .id("unsmoothed-area")
+                        .gpui_test_observe()
+                        .w_full()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.handle)
+                        .child(div().w_full().h(px(1000.))),
+                )
+                .w(px(100.))
+                .h(px(100.)),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn scroll_region_animates_discrete_wheel_steps(cx: &mut gpui_kit::TestAppContext) {
+        let handle = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |_, _| SpikeView { handle, rows: 10 }
+        });
+        let line_height = cx.update(|window, _| window.line_height());
+        cx.update(|window, cx| window.render_frame(cx));
+
+        cx.update(|window, cx| {
+            window.scroll("spike-area", ScrollDelta::Lines(point(0., -2.)), cx);
+        });
+        assert_eq!(
+            handle.offset().y,
+            px(0.),
+            "scroll_region must undo the native wheel jump"
+        );
+
+        for _ in 0..32 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+            });
+        }
+        assert_eq!(handle.offset().y, -2. * line_height);
+    }
+
+    #[gpui_kit::test]
+    fn scroll_region_unsmoothed_keeps_wheel_steps_immediate(cx: &mut gpui_kit::TestAppContext) {
+        let handle = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |_, _| UnsmoothedSpikeView { handle }
+        });
+        let line_height = cx.update(|window, _| window.line_height());
+        cx.update(|window, cx| window.render_frame(cx));
+
+        cx.update(|window, cx| {
+            window.scroll("unsmoothed-area", ScrollDelta::Lines(point(0., -2.)), cx);
+        });
+        assert_eq!(handle.offset().y, -2. * line_height);
     }
 }
