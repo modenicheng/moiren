@@ -25,7 +25,7 @@ fn gain_card(
     ServiceRuntime,
     moiren_core::graph::NodeId,
 ) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
@@ -227,22 +227,7 @@ fn the_pointer_names_a_media_card_only_where_the_card_itself_answers(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let (view, cx, runtime, node) = media_card(cx, 2);
-    // The fixed chain's Gain, parked to the right and fed by the media
-    // card, so a real wire crosses the blank canvas between the two.
-    let gain = wait_for(Duration::from_secs(3), || {
-        view.update(cx, |shell, cx| {
-            shell
-                .state
-                .read(cx)
-                .snapshot
-                .graph
-                .graph
-                .nodes()
-                .iter()
-                .find(|candidate| candidate.kind() == NodeKind::Gain)
-                .map(|candidate| candidate.id())
-        })
-    });
+    let gain = add_node(&view, cx, NodeKind::Gain);
     place_at(&view, cx, gain, 1150., 400.);
     view.update(cx, |shell, cx| {
         let (source, destination) = {

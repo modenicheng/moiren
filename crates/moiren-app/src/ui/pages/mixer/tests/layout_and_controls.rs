@@ -2,7 +2,7 @@ use super::*;
 
 #[gpui_kit::test]
 fn mixer_controls_target_selected_nodes_and_restore_layout(cx: &mut TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.simulate_resize(size(px(1600.), px(1000.)));
     view.update(cx, |shell, cx| {
         shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
@@ -79,7 +79,7 @@ fn mixer_controls_target_selected_nodes_and_restore_layout(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn mixer_header_drag_reorders_channels(cx: &mut TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.simulate_resize(size(px(1600.), px(1000.)));
     view.update(cx, |shell, cx| {
         shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);

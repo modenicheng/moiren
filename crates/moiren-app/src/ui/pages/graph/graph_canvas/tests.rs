@@ -1615,7 +1615,7 @@ fn sidechain_fixture_with(
     use crate::service::{GraphEdit, ServiceContext};
     use moiren_core::graph::NodeKind;
 
-    let mut service = crate::service::ServiceGraph::default();
+    let mut service = crate::ui::shell::test_harness::chain_with_gain_pan();
     service
         .edit(GraphEdit::AddNode {
             kind: NodeKind::Plugin,
@@ -2142,7 +2142,7 @@ fn a_compressor_card_counts_its_sidechain_input() {
     use crate::service::{GraphEdit, ServiceContext};
     use moiren_core::graph::NodeKind;
 
-    let mut service = crate::service::ServiceGraph::default();
+    let mut service = crate::ui::shell::test_harness::chain_with_gain_pan();
     service
         .edit(GraphEdit::AddNode {
             kind: NodeKind::Compressor,

@@ -3,7 +3,7 @@ use super::*;
 #[gpui_kit::test]
 fn graph_port_drag_connects_real_topology_in_both_directions(cx: &mut gpui_kit::TestAppContext) {
     use crate::service::{AppRequest, GraphEdit};
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
@@ -107,7 +107,7 @@ fn graph_port_drag_connects_real_topology_in_both_directions(cx: &mut gpui_kit::
 
 #[gpui_kit::test]
 fn graph_port_drag_onto_occupied_input_displaces_the_old_edge(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
@@ -177,7 +177,7 @@ fn graph_bus_body_adds_inputs_but_port_replaces_and_dragging_off_removes(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     use moiren_core::graph::NodeKind;
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     let bus = add_node(&view, cx, NodeKind::Bus);
     view.update(cx, |shell, cx| {
@@ -288,7 +288,7 @@ fn graph_bus_body_adds_inputs_but_port_replaces_and_dragging_off_removes(
 
 #[gpui_kit::test]
 fn graph_connection_drop_on_node_body_connects(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
@@ -340,7 +340,7 @@ fn graph_connection_drop_on_node_body_connects(cx: &mut gpui_kit::TestAppContext
 
 #[gpui_kit::test]
 fn graph_connection_cycle_drop_on_node_body_is_rejected(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
@@ -384,7 +384,7 @@ fn graph_connection_cycle_drop_on_node_body_is_rejected(cx: &mut gpui_kit::TestA
 #[gpui_kit::test]
 fn undo_during_a_connection_drag_cancels_the_gesture(cx: &mut gpui_kit::TestAppContext) {
     use crate::service::{AppRequest, GraphEdit};
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
@@ -455,7 +455,7 @@ fn undo_during_a_connection_drag_cancels_the_gesture(cx: &mut gpui_kit::TestAppC
 fn graph_fader_wheel_track_click_grab_and_reset_leave_camera_unchanged(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
@@ -585,7 +585,7 @@ fn graph_fader_wheel_track_click_grab_and_reset_leave_camera_unchanged(
 
 #[gpui_kit::test]
 fn graph_backspace_removes_selected_node_and_its_edges(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     let frame = canvas_frame(&view, cx);
     let node = frame.world.nodes[1].id.clone();
@@ -613,7 +613,7 @@ fn graph_backspace_removes_selected_node_and_its_edges(cx: &mut gpui_kit::TestAp
 fn graph_delete_keeps_selection_when_the_service_cannot_queue_it(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     let frame = canvas_frame(&view, cx);
     let selected = frame.world.nodes[1].node_id.expect("projected node id");
@@ -632,7 +632,7 @@ fn graph_delete_keeps_selection_when_the_service_cannot_queue_it(
 fn graph_backspace_in_node_name_edits_text_without_removing_node(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     let frame = canvas_frame(&view, cx);
     cx.simulate_click(node_position(&frame, 1), Modifiers::default());
@@ -666,7 +666,7 @@ fn graph_backspace_in_node_name_edits_text_without_removing_node(
 
 #[gpui_kit::test]
 fn graph_port_drag_cancel_and_invalid_targets_preserve_topology(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     let frame = canvas_frame(&view, cx);
     let position = |anchor: (f32, f32)| frame.bounds.origin + point(px(anchor.0), px(anchor.1));
@@ -710,7 +710,7 @@ fn graph_port_drag_cancel_and_invalid_targets_preserve_topology(cx: &mut gpui_ki
 fn graph_delete_disconnects_selected_wire_without_removing_nodes(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     let frame = canvas_frame(&view, cx);
     cx.simulate_click(wire_position(&frame, 0), Modifiers::default());
@@ -735,7 +735,7 @@ fn graph_dragging_an_occupied_input_picks_the_wire_up_to_move_drop_or_restore_it
     cx: &mut gpui_kit::TestAppContext,
 ) {
     use crate::ui::pages::graph::graph_canvas::PortDirection;
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
@@ -881,7 +881,7 @@ fn graph_dragging_an_occupied_input_picks_the_wire_up_to_move_drop_or_restore_it
 
 #[gpui_kit::test]
 fn port_click_selects_port_and_owner_without_mutating_topology(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;

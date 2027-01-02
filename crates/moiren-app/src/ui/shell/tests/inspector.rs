@@ -7,7 +7,7 @@ use super::*;
 /// SD-1).
 #[gpui_kit::test]
 fn inspector_panel_rebuilds_when_a_nested_editor_moves(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, cx| {
         window.resize(gpui_kit::size(px(1440.), px(900.)));
         window.render_frame(cx);
@@ -78,7 +78,7 @@ fn inspector_panel_rebuilds_when_a_nested_editor_moves(cx: &mut gpui_kit::TestAp
 /// sees and what it paints.
 #[gpui_kit::test]
 fn inspector_hot_layer_paints_the_registered_meter_tracks(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, cx| {
         window.resize(gpui_kit::size(px(1440.), px(900.)));
         window.render_frame(cx);

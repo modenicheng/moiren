@@ -70,7 +70,7 @@ fn ctrl_z_keystroke_steps_the_undo_journal(cx: &mut gpui_kit::TestAppContext) {
     wait_until(Duration::from_secs(2), || {
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| state.poll());
-            shell.state.read(cx).snapshot.graph.nodes.len() == 5
+            shell.state.read(cx).snapshot.graph.nodes.len() == 3
         })
     });
     // The canvas key handler owns focus on the graph page; the keystroke
@@ -79,14 +79,14 @@ fn ctrl_z_keystroke_steps_the_undo_journal(cx: &mut gpui_kit::TestAppContext) {
     wait_until(Duration::from_secs(2), || {
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| state.poll());
-            shell.state.read(cx).snapshot.graph.nodes.len() == 4
+            shell.state.read(cx).snapshot.graph.nodes.len() == 2
         })
     });
     cx.simulate_keystrokes("ctrl-y");
     wait_until(Duration::from_secs(2), || {
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| state.poll());
-            shell.state.read(cx).snapshot.graph.nodes.len() == 5
+            shell.state.read(cx).snapshot.graph.nodes.len() == 3
         })
     });
     finish_service(runtime);
@@ -147,7 +147,7 @@ fn ctrl_z_in_a_mixer_send_editor_leaves_the_graph_journal_alone(cx: &mut gpui_ki
 /// editor rides one of the families this fix added.
 #[gpui_kit::test]
 fn graph_inspector_value_editor_keeps_focus_across_root_renders(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, cx| {
         window.resize(gpui_kit::size(px(1440.), px(900.)));
         window.render_frame(cx);
@@ -214,7 +214,7 @@ fn ctrl_z_in_an_inspector_value_editor_leaves_the_graph_journal_alone(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     use crate::service::{AppRequest, GraphEdit};
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|_, cx| {
         cx.bind_keys([gpui_kit::KeyBinding::new(
             "ctrl-z",
@@ -238,7 +238,8 @@ fn ctrl_z_in_an_inspector_value_editor_leaves_the_graph_journal_alone(
     wait_until(Duration::from_secs(2), || {
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| state.poll());
-            shell.state.read(cx).snapshot.graph.can_undo
+            let graph = &shell.state.read(cx).snapshot.graph;
+            graph.nodes.len() == 5 && graph.can_undo
         })
     });
     let gain = view.update(cx, |shell, cx| {
@@ -304,7 +305,7 @@ fn ctrl_z_in_an_inspector_value_editor_leaves_the_graph_journal_alone(
 #[gpui_kit::test]
 fn graph_page_readout_editors_keep_focus_and_their_undo(cx: &mut gpui_kit::TestAppContext) {
     use crate::service::{AppRequest, GraphEdit};
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|_, cx| {
         cx.bind_keys([gpui_kit::KeyBinding::new(
             "ctrl-z",

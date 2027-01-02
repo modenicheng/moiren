@@ -25,7 +25,7 @@ fn rig_with_limiter() -> Rig {
     }));
     let limiter = rig.node(NodeKind::Limiter);
     let graph = rig.c.graph.snapshot().graph;
-    let pan = rig.node(NodeKind::Pan);
+    let source = rig.node(NodeKind::Source);
     let sink = rig.node(NodeKind::Sink);
     let edge = graph
         .edges()
@@ -33,7 +33,7 @@ fn rig_with_limiter() -> Rig {
         .find(|edge| edge.dst() == sink)
         .unwrap();
     rig.request(AppRequest::EditGraph(GraphEdit::Disconnect(edge.id())));
-    for (from, to) in [(pan, limiter), (limiter, sink)] {
+    for (from, to) in [(source, limiter), (limiter, sink)] {
         rig.request(AppRequest::EditGraph(GraphEdit::Connect {
             source: graph.get_node(from).unwrap().outputs()[0].id(),
             destination: graph.get_node(to).unwrap().inputs()[0].id(),
@@ -145,6 +145,10 @@ fn a_node_without_a_topic_or_of_another_kind_is_never_demanded() {
     );
     // The Gain node has no effective-source topic: demanding it changes
     // nothing and reads nothing, and the limiter keeps its reading.
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Gain,
+        channels: 2,
+    }));
     let gain = rig.node(NodeKind::Gain);
     let snapshot = crate::service::snapshot(&rig.c);
     sources.update(&snapshot, [limiter, gain]);

@@ -29,6 +29,60 @@ fn wait_written_frames(rig: &mut Rig, recorder: NodeId, beyond: u64) -> u64 {
     }
 }
 
+fn rig_with_gain_pan() -> Rig {
+    let mut rig = Rig::new();
+    let mut graph = moiren_core::graph::LogicalGraph::new();
+    let chain = [
+        NodeKind::Source,
+        NodeKind::Gain,
+        NodeKind::Pan,
+        NodeKind::Sink,
+    ];
+    let mut chain_ids = Vec::new();
+    for kind in chain {
+        chain_ids.push(graph.create_node(kind, 2).expect("4-node test chain"));
+    }
+    for pair in chain_ids.windows(2) {
+        graph
+            .connect(
+                graph.get_node(pair[0]).unwrap().outputs()[0].id(),
+                graph.get_node(pair[1]).unwrap().inputs()[0].id(),
+                moiren_core::graph::SendParams::default(),
+            )
+            .expect("4-node test chain");
+    }
+    let nodes = graph
+        .nodes()
+        .iter()
+        .map(|node| crate::service::GraphNodeState {
+            id: node.id(),
+            label: crate::service::default_label(node.kind()).into(),
+            gain: if node.kind() == NodeKind::Gain {
+                0.0
+            } else {
+                1.0
+            },
+            pan: 0.0,
+            mono: false,
+            swap: false,
+            mixer: crate::service::MixerState::default(),
+            compressor: crate::service::CompressorState::default(),
+            builtin: crate::service::BuiltinState::for_kind(node.kind()),
+            source: (node.kind() == NodeKind::Source).then_some(InputSelection::Tone {
+                frequency_hz: 440.0,
+            }),
+            output_endpoint_id: None,
+            plugin: None,
+            tint: None,
+            media: (node.kind() == NodeKind::MediaPlaylist)
+                .then_some(crate::service::MediaState::empty()),
+        })
+        .collect();
+    rig.c.graph.replace(graph, nodes).unwrap();
+    rig.c.graph.clear_history();
+    rig
+}
+
 #[test]
 fn virtual_only_apply_runs_without_physical_session_selectors() {
     let mut rig = Rig::new();
@@ -1250,7 +1304,7 @@ impl EffectiveSourceProbe {
 
 #[test]
 fn effective_source_topics_follow_the_confirmed_dynamics_nodes() {
-    let mut rig = Rig::new();
+    let mut rig = rig_with_gain_pan();
     rig.start();
     // The default graph carries no dynamics node, so there is nothing to
     // observe yet.
@@ -1317,7 +1371,7 @@ fn effective_source_topics_follow_the_confirmed_dynamics_nodes() {
 
 #[test]
 fn each_strip_publishes_its_own_post_fader_level_only_on_demand() {
-    let mut rig = Rig::new();
+    let mut rig = rig_with_gain_pan();
     rig.start();
     let gain = rig.node(NodeKind::Gain);
     let pan = rig.node(NodeKind::Pan);
@@ -1384,7 +1438,7 @@ fn spectrum_rig(kind: NodeKind, tone_hz: usize) -> (Rig, moiren_core::graph::Nod
     }));
     let spectrum = rig.node(kind);
     let snapshot = rig.c.graph.snapshot();
-    let pan = rig.node(NodeKind::Pan);
+    let source = rig.node(NodeKind::Source);
     let sink = rig.node(NodeKind::Sink);
     let final_edge = snapshot
         .graph
@@ -1394,7 +1448,7 @@ fn spectrum_rig(kind: NodeKind, tone_hz: usize) -> (Rig, moiren_core::graph::Nod
         .unwrap()
         .id();
     rig.request(AppRequest::EditGraph(GraphEdit::Disconnect(final_edge)));
-    for (source, destination) in [(pan, spectrum), (spectrum, sink)] {
+    for (source, destination) in [(source, spectrum), (spectrum, sink)] {
         rig.request(AppRequest::EditGraph(GraphEdit::Connect {
             source: snapshot.graph.get_node(source).unwrap().outputs()[0].id(),
             destination: snapshot.graph.get_node(destination).unwrap().inputs()[0].id(),
@@ -1857,7 +1911,7 @@ fn solo_edits_fan_out_live_strip_mutes_to_parallel_sources() {
 
 #[test]
 fn overflowing_live_parameter_queue_counts_the_dropped_update() {
-    let mut r = Rig::new();
+    let mut r = rig_with_gain_pan();
     r.start();
     let node = r.node(NodeKind::Gain);
     // Pre-fill the bounded 64-slot queue, then submit one more target: the
@@ -1899,7 +1953,7 @@ fn overflowing_live_parameter_queue_counts_the_dropped_update() {
 
 #[test]
 fn late_topology_activation_preserves_newer_parameter_apply_ack_barrier() {
-    let mut r = Rig::new();
+    let mut r = rig_with_gain_pan();
     r.start();
     let original = r.c.graph.snapshot().active_revision;
     r.state.block_update.store(true, Ordering::SeqCst);
@@ -1958,7 +2012,7 @@ fn late_topology_activation_preserves_newer_parameter_apply_ack_barrier() {
 
 #[test]
 fn late_topology_activation_cannot_regress_completed_newer_parameter_apply() {
-    let mut r = Rig::new();
+    let mut r = rig_with_gain_pan();
     r.start();
     r.state.block_update.store(true, Ordering::SeqCst);
     r.request(AppRequest::EditGraph(GraphEdit::AddNode {
@@ -2009,7 +2063,7 @@ fn queued_same_structure_apply_requires_acks_despite_an_older_observer_basis() {
             self.0.store(true, Ordering::SeqCst);
         }
     }
-    let mut r = Rig::new();
+    let mut r = rig_with_gain_pan();
     r.start();
     let original = r.c.graph.snapshot().active_revision;
     let entered = Arc::new(AtomicBool::new(false));
@@ -2075,7 +2129,7 @@ fn queued_same_structure_apply_requires_acks_despite_an_older_observer_basis() {
 
 #[test]
 fn apply_ack_for_a_new_parameter_target_waits_for_pending_topology_mapping() {
-    let mut r = Rig::new();
+    let mut r = rig_with_gain_pan();
     r.start();
     let original = r.c.graph.snapshot().active_revision;
     r.state.block_update.store(true, Ordering::SeqCst);
@@ -2125,7 +2179,7 @@ fn apply_ack_for_a_new_parameter_target_waits_for_pending_topology_mapping() {
 
 #[test]
 fn repeated_same_candidate_apply_keeps_its_own_future_target_ack_barrier() {
-    let mut r = Rig::new();
+    let mut r = rig_with_gain_pan();
     r.start();
     let original = r.c.graph.snapshot().active_revision;
     let no_parameter_submissions = RoundBudget {
@@ -2287,7 +2341,7 @@ fn rejected_compilation_preserves_running_output_and_active_revision() {
 
 #[test]
 fn node_send_and_stereo_parameters_receive_actual_realtime_acks() {
-    let mut r = Rig::new();
+    let mut r = rig_with_gain_pan();
     r.start();
     let gain = r.node(NodeKind::Gain);
     let pan = r.node(NodeKind::Pan);
@@ -2329,7 +2383,7 @@ fn node_send_and_stereo_parameters_receive_actual_realtime_acks() {
 
 #[test]
 fn loaded_document_equal_node_ids_cannot_control_previous_project() {
-    let mut r = Rig::new();
+    let mut r = rig_with_gain_pan();
     r.start();
     let old_host = r.driver.owner.as_ref().unwrap().observer.read().host_id;
     let snapshot = r.c.graph.snapshot();
@@ -2505,11 +2559,11 @@ fn multiple_inputs_mix_through_bus_and_feed_every_bound_output() {
         }));
     }
     let snapshot = r.c.graph.snapshot();
-    let source = snapshot.graph.nodes()[4].id();
-    let output = snapshot.graph.nodes()[5].id();
-    let bus = snapshot.graph.nodes()[6].id();
+    let source = snapshot.graph.nodes()[2].id();
+    let output = snapshot.graph.nodes()[3].id();
+    let bus = snapshot.graph.nodes()[4].id();
+    let first_source = r.node(NodeKind::Source);
     let first_output = r.node(NodeKind::Sink);
-    let pan = r.node(NodeKind::Pan);
     r.request(AppRequest::EditGraph(GraphEdit::BindSource {
         node: source,
         source: InputSelection::Tone {
@@ -2524,11 +2578,11 @@ fn multiple_inputs_mix_through_bus_and_feed_every_bound_output() {
     r.request(AppRequest::EditGraph(GraphEdit::AddBusInput(bus)));
     let snapshot = r.c.graph.snapshot();
     r.request(AppRequest::EditGraph(GraphEdit::Disconnect(
-        snapshot.graph.edges()[2].id(),
+        snapshot.graph.edges()[0].id(),
     )));
     let ports = [
         (
-            snapshot.graph.get_node(pan).unwrap().outputs()[0].id(),
+            snapshot.graph.get_node(first_source).unwrap().outputs()[0].id(),
             snapshot.graph.get_node(bus).unwrap().inputs()[0].id(),
         ),
         (
@@ -2972,7 +3026,7 @@ fn unchanged_apply_stays_pending_until_its_own_realtime_ack() {
 
 #[test]
 fn later_live_edit_supersedes_parameter_confirmation_without_replaying_old_value() {
-    let mut r = Rig::new();
+    let mut r = rig_with_gain_pan();
     r.start();
     let gain = r.node(NodeKind::Gain);
     let old = r.c.graph.snapshot().active_revision;
@@ -3027,7 +3081,7 @@ fn backend_factory_panic_is_a_failed_snapshot_and_service_can_exit() {
 
 #[test]
 fn replacement_document_fences_a_late_previous_project_preparation() {
-    let mut r = Rig::new();
+    let mut r = rig_with_gain_pan();
     r.start();
     r.state.block_update.store(true, Ordering::SeqCst);
     r.request(AppRequest::EditGraph(GraphEdit::AddNode {
@@ -3542,7 +3596,6 @@ fn restored_document(
     let snapshot = graph.snapshot();
     let source = snapshot.node_of_kind(NodeKind::Source).unwrap().0.id();
     let sink = snapshot.node_of_kind(NodeKind::Sink).unwrap().0.id();
-    let gain = snapshot.node_of_kind(NodeKind::Gain).unwrap().0.id();
     graph
         .edit(GraphEdit::BindSource {
             node: source,
@@ -3558,9 +3611,12 @@ fn restored_document(
         })
         .unwrap();
     graph
-        .edit(GraphEdit::SetGain {
-            node: gain,
-            gain: 0.7,
+        .edit(GraphEdit::SetMixer {
+            node: sink,
+            state: crate::service::MixerState {
+                gain: 0.7,
+                ..Default::default()
+            },
         })
         .unwrap();
     extend(&mut graph);
@@ -3671,7 +3727,10 @@ fn restored_project_resumes_with_its_own_bindings_once_the_catalog_arrives() {
             endpoint_id: "input".into()
         })
     );
-    assert_eq!(snapshot.node_of_kind(NodeKind::Gain).unwrap().1.gain, 0.7);
+    assert_eq!(
+        snapshot.node_of_kind(NodeKind::Sink).unwrap().1.mixer.gain,
+        0.7
+    );
     assert!(snapshot.faults.is_empty());
     assert_eq!(rig.state.starts.load(Ordering::SeqCst), 1);
 }
@@ -4439,7 +4498,7 @@ fn apply_returns_early_while_previous_owner_is_cleaning() {
 
 #[test]
 fn live_edit_interrupting_confirmation_preserves_other_initial_parameters() {
-    let mut r = Rig::new();
+    let mut r = rig_with_gain_pan();
     r.start();
     let gain = r.node(NodeKind::Gain);
     let pan = r.node(NodeKind::Pan);
@@ -4509,7 +4568,7 @@ fn live_edit_interrupting_confirmation_preserves_other_initial_parameters() {
 
 #[test]
 fn full_live_queue_keeps_confirmation_values_for_dropped_target() {
-    let mut r = Rig::new();
+    let mut r = rig_with_gain_pan();
     r.start();
     let gain = r.node(NodeKind::Gain);
     let gain_target = ParameterTarget::Node {

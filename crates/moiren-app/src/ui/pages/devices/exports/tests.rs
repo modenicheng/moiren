@@ -79,7 +79,7 @@ fn shape_edits_reject_incompatible_binding_then_allow_unbind_and_rebind() {
         let stereo = if direction == ExportDirection::Playback {
             service.snapshot().graph.nodes()[0].id()
         } else {
-            service.snapshot().graph.nodes()[3].id()
+            service.snapshot().graph.nodes()[1].id()
         };
         service
             .edit(crate::service::GraphEdit::AddNode {
@@ -87,7 +87,7 @@ fn shape_edits_reject_incompatible_binding_then_allow_unbind_and_rebind() {
                 channels: 1,
             })
             .unwrap();
-        let mono = service.snapshot().graph.nodes()[4].id();
+        let mono = service.snapshot().graph.nodes()[2].id();
         service
             .edit(crate::service::GraphEdit::SetExports(vec![ExportIntent {
                 endpoint_id: id(1),

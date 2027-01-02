@@ -204,27 +204,49 @@ impl ServiceDriver for ManagedDriver {
                 }
             }
             AppRequest::SetGainPan { gain, pan } => {
-                if model::valid_gain_pan(gain, pan)
-                    && let Some((gain_node, pan_node)) = c.graph.gain_pan_nodes()
-                {
-                    for edit in [
-                        GraphEdit::SetGain {
-                            node: gain_node,
-                            gain,
-                        },
-                        GraphEdit::SetPan {
-                            node: pan_node,
-                            pan,
-                        },
-                    ] {
+                if model::valid_gain_pan(gain, pan) {
+                    if let Some((gain_node, pan_node)) = c.graph.gain_pan_nodes() {
+                        for edit in [
+                            GraphEdit::SetGain {
+                                node: gain_node,
+                                gain,
+                            },
+                            GraphEdit::SetPan {
+                                node: pan_node,
+                                pan,
+                            },
+                        ] {
+                            let values = graph::edit_parameter_values(&edit);
+                            if c.graph.edit(edit).is_ok() {
+                                for (target, value) in values {
+                                    self.submit_parameter(c, target, value);
+                                }
+                            }
+                        }
+                        c.core.update_gain_pan(gain, pan);
+                    } else if let Some((sink, state)) = c
+                        .graph
+                        .snapshot_ref()
+                        .node_of_kind(moiren_core::graph::NodeKind::Sink)
+                        .map(|(node, state)| (node.id(), state.mixer))
+                    {
+                        let edit = GraphEdit::SetMixer {
+                            node: sink,
+                            state: MixerState {
+                                gain,
+                                balance: pan,
+                                ..state
+                            },
+                        };
                         let values = graph::edit_parameter_values(&edit);
                         if c.graph.edit(edit).is_ok() {
                             for (target, value) in values {
                                 self.submit_parameter(c, target, value);
                             }
+                            self.sync_effective_strip_parameters(c, sink);
                         }
+                        c.core.update_gain_pan(gain, pan);
                     }
-                    c.core.update_gain_pan(gain, pan);
                 }
             }
             AppRequest::SetRecordingPreviewDirectory(directory) => {

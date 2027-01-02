@@ -1527,7 +1527,7 @@ mod tests {
     #[cfg(feature = "gpui-test")]
     #[gpui_kit::test]
     fn inspector_rows_carry_the_card_step_for_shared_parameters(cx: &mut gpui_kit::TestAppContext) {
-        let runtime = crate::ui::shell::test_harness::test_shell(cx).2;
+        let runtime = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx).2;
         let handle = runtime.handle();
         let snapshot = crate::ui::shell::test_harness::initial_projection(&handle);
         let graph: &GraphSnapshot = &snapshot.graph;

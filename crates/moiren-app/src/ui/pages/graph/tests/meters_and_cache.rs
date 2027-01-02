@@ -328,7 +328,7 @@ fn graph_spectrum_curve_repaints_across_animation_only_frames_and_parks_when_sta
     }))
     .unwrap();
     let handle = runtime.handle();
-    // Splice an analyzer between the pan and the sink of the template graph.
+    // Splice an analyzer between the source and the sink of the default graph.
     let mut graph = ServiceGraph::default();
     graph
         .edit(GraphEdit::AddNode {
@@ -345,8 +345,8 @@ fn graph_spectrum_curve_repaints_across_animation_only_frames_and_parks_when_sta
             .find(|node| node.kind() == kind)
             .unwrap()
     };
-    let (pan, analyzer, sink) = (
-        find(NodeKind::Pan),
+    let (source, analyzer, sink) = (
+        find(NodeKind::Source),
         find(NodeKind::SpectrumAnalyzer),
         find(NodeKind::Sink),
     );
@@ -360,7 +360,7 @@ fn graph_spectrum_curve_repaints_across_animation_only_frames_and_parks_when_sta
     graph.edit(GraphEdit::Disconnect(final_edge)).unwrap();
     graph
         .edit(GraphEdit::Connect {
-            source: pan.outputs()[0].id(),
+            source: source.outputs()[0].id(),
             destination: analyzer.inputs()[0].id(),
         })
         .unwrap();

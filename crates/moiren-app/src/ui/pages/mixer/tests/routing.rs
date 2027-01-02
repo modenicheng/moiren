@@ -192,7 +192,7 @@ fn routing_icon_buttons_take_focus_and_activate_from_the_keyboard(cx: &mut TestA
 /// sections pick the new rows up on the same notification.
 #[gpui_kit::test]
 fn edge_edits_hit_every_strip_cache_equally_after_the_routing_split(cx: &mut TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     view.update(cx, |shell, cx| {
         shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
@@ -504,7 +504,7 @@ fn input_dropdown_closes_on_an_outside_press(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn mixer_bus_checks_add_inputs_and_unchecking_removes_only_its_port(cx: &mut TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     show_mixer(&view, cx);
     let bus = add_node(&view, cx, NodeKind::Bus, 2);
@@ -619,7 +619,7 @@ fn input_dropdown_rows_go_dead_for_loops_and_channel_mismatches(cx: &mut TestApp
 /// Graph page with the same wire selected.
 #[gpui_kit::test]
 fn routing_rows_select_and_double_click_jumps_to_the_graph(cx: &mut TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     show_mixer(&view, cx);
     let (edge, ports) = view.update(cx, |shell, cx| {

@@ -84,7 +84,7 @@ fn settings_page_replaces_workspace_and_restores_it_on_close(cx: &mut gpui_kit::
                 shell.settings.editor.focus.contains_focused(window, cx),
                 "Tab remains inside the page"
             );
-            assert_eq!(shell.state.read(cx).snapshot.graph.graph.nodes().len(), 4);
+            assert_eq!(shell.state.read(cx).snapshot.graph.graph.nodes().len(), 2);
             assert!(shell.selection.node.is_some());
             assert_eq!(
                 (

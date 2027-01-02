@@ -2216,7 +2216,7 @@ fn balance_label_click_to_type_commits_valid_and_rejects_invalid(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn node_gain_and_pan_readouts_commit_their_own_parameters(cx: &mut TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     view.update(cx, |shell, cx| {
         shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);

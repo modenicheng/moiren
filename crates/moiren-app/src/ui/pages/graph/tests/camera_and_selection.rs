@@ -509,7 +509,7 @@ fn graph_fractional_zoom_drag_hand_pan_and_fit_share_rendered_geometry(
 fn graph_rubber_band_selects_then_delete_removes_the_whole_selection(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         let nodes = shell
@@ -566,7 +566,7 @@ fn graph_rubber_band_selects_then_delete_removes_the_whole_selection(
 /// time. One undo now restores the whole band with its wiring.
 #[gpui_kit::test]
 fn graph_delete_on_a_band_is_a_single_undo_step(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         let nodes = shell
@@ -627,7 +627,7 @@ fn graph_delete_on_a_band_is_a_single_undo_step(cx: &mut gpui_kit::TestAppContex
 fn graph_curved_wire_click_after_fit_selects_real_edge_without_changing_topology(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;

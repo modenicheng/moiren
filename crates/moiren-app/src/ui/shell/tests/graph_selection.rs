@@ -4,7 +4,7 @@ use super::*;
 fn graph_wire_selection_shows_connection_properties_without_selecting_node(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let (view, cx, runtime) = test_shell(cx);
+    let (view, cx, runtime) = crate::ui::shell::test_harness::test_shell_with_gain_pan(cx);
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);

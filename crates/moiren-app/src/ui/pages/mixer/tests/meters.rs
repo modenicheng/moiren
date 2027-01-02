@@ -730,7 +730,7 @@ fn mixer_cached_controls_keep_live_levels_clip_reset_and_scroll_geometry(cx: &mu
 
     // Add enough strips to overflow. Both the cache and overlay geometry must
     // follow an ordinary notified edit; no test-only forced refresh here.
-    for _ in 0..5 {
+    for _ in 0..7 {
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| {
                 state.dispatch(AppRequest::EditGraph(GraphEdit::AddNode {

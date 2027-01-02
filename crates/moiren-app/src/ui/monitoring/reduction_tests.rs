@@ -22,7 +22,7 @@ fn graph_reduction_monitor_follows_confirmed_visible_nodes_and_expires() {
     assert_eq!(reductions.point(limiter), None);
 
     let graph = rig.c.graph.snapshot().graph;
-    let pan = rig.node(NodeKind::Pan);
+    let source = rig.node(NodeKind::Source);
     let sink = rig.node(NodeKind::Sink);
     let edge = graph
         .edges()
@@ -30,7 +30,7 @@ fn graph_reduction_monitor_follows_confirmed_visible_nodes_and_expires() {
         .find(|edge| edge.dst() == sink)
         .unwrap();
     rig.request(AppRequest::EditGraph(GraphEdit::Disconnect(edge.id())));
-    for (from, to) in [(pan, limiter), (limiter, sink)] {
+    for (from, to) in [(source, limiter), (limiter, sink)] {
         rig.request(AppRequest::EditGraph(GraphEdit::Connect {
             source: graph.get_node(from).unwrap().outputs()[0].id(),
             destination: graph.get_node(to).unwrap().inputs()[0].id(),
