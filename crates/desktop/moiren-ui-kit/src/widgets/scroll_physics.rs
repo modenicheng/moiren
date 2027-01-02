@@ -502,6 +502,8 @@ impl SmoothScrollState {
     }
 }
 
+type SmoothScrollApply = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
+
 /// Advances the smooth scroll animation in `state` once per rendered frame,
 /// passing each sampled position to `apply` and notifying `view`.
 ///
@@ -520,7 +522,7 @@ pub fn drive_smooth_scroll(
 fn drive_smooth_scroll_with(
     state: Rc<RefCell<SmoothScrollState>>,
     view: EntityId,
-    apply: Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>,
+    apply: SmoothScrollApply,
     window: &mut Window,
 ) {
     if state.borrow().frame_scheduled {
@@ -533,7 +535,7 @@ fn drive_smooth_scroll_with(
 fn schedule_smooth_scroll_frame(
     state: Rc<RefCell<SmoothScrollState>>,
     view: EntityId,
-    apply: Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>,
+    apply: SmoothScrollApply,
     window: &mut Window,
 ) {
     window.on_next_frame(move |window, cx| {
