@@ -9,6 +9,7 @@ pub mod layout;
 pub mod navigation;
 pub mod occluding_page;
 pub mod overlay_scrollbar;
+pub mod scroll_physics;
 pub mod scroll_step;
 pub mod segmented;
 
